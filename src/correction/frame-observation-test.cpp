@@ -63,6 +63,23 @@ int main() {
     assert(!partial.allows(3,20,.5f));
     partial.stop();assert(partial.state()==State::RestorePending);
     partial.restored(true,false);assert(partial.state()==State::Stopped);
+    Trial reconnect;
+    assert(reconnect.start(true,true,1,inputs,100));
+    reconnect.sample(1,10,.5f,0,101);
+    assert(reconnect.activate(true,1,inputs,102));
+    const auto generation=reconnect.generation();
+    auto replacement=inputs;
+    replacement[0]=9;
+    assert(!reconnect.check(1,replacement,103));
+    assert(!reconnect.allows(1,10,.5f) && !reconnect.rearmAfterDisconnect());
+    reconnect.restored(true,false);
+    assert(reconnect.rearmAfterDisconnect());
+    assert(reconnect.state()==State::Idle && reconnect.witnessed()==0);
+    assert(reconnect.start(true,true,1,replacement,104));
+    assert(reconnect.generation()!=generation && !reconnect.activate(true,1,replacement,104));
+    reconnect.sample(9,11,.5f,0,105);
+    assert(reconnect.activate(true,1,replacement,106));
+    assert(!reconnect.allows(1,10,.5f) && reconnect.allows(9,11,.5f));
     // Waiting longer never weakens invalid-value/identity/heartbeat checks.
     for (auto reason : {Reason::BadResult,Reason::BadValue,Reason::SessionLost,Reason::IdentityChanged,Reason::Clock}) {
         Trial t; assert(t.start(true,true,1,inputs,100));

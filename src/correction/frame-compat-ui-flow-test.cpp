@@ -12,6 +12,10 @@ int main(){
     assert(savedOn.next("verified",true)==Command::None);
     assert(savedOn.next("active",false)==Command::None);
     assert(savedOn.next("active",true)==Command::None);
+    assert(savedOn.next("waiting",true)==Command::None);
+    assert(savedOn.next("verified",true)==Command::None);
+    assert(savedOn.next("structurally_compatible",true)==Command::Observe);
+    assert(savedOn.next("verified",true)==Command::Activate);
     frame_compat_ui::Flow stale;
     assert(stale.next("verified",true)==Command::None);
     frame_compat_ui::Flow off;

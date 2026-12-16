@@ -22,6 +22,7 @@ int main(){
   bank.forward(original,receiver,input[row]->scalar.component,1.f,0,1003);assert(received==1.f);
  }
  assert(bank.status(1003).witnessed==255);
+ assert(bank.status(1003).raw[0]==1000&&bank.status(1003).cutoff[0]==200);
  profile.fingers[0].selected=false;profile.fingers[7].dynamic=true;
  assert(bank.renew(profile,2,true,1010,1010,1010));
  bank.forward(original,receiver,input[0]->scalar.component,.1f,0,1011);assert(received==.1f);
@@ -87,6 +88,76 @@ int main(){
  }
  assert(rawOnly.renewStandalone(rawProfile,2,true,4020,4020,0,4020));
  auto noLearning=rawOnly.takeLearningResult();assert(noLearning&&!noLearning->applied&&noLearning->samples==0);
+ FingerBank batch;
+ live=bindings();
+ batch.configure(live,5000);
+ for(auto& finger:all.fingers)finger={true,true,.2};
+ assert(batch.renewStandalone(all,1,true,5000,5000));
+ for(unsigned row=0;row<8;++row)batch.forward(original,receiver,live[row]->scalar.component,.4f,0,5001);
+ batch.configure(live,5200);
+ assert(batch.renewStandalone(all,1,true,5200,5200,learnAllFingers,6900));
+ for(unsigned row=0;row<8;++row)
+  for(uint64_t t=5201;t<5204;++t)batch.forward(original,receiver,live[row]->scalar.component,.5f,0,t);
+ batch.configure(live,5400);
+ assert(batch.renewStandalone(all,1,true,5400,5400,learnAllFingers,6900));
+ for(unsigned row=0;row<7;++row)
+  for(uint64_t t=5401;t<5404;++t)batch.forward(original,receiver,live[row]->scalar.component,.3f,0,t);
+ batch.configure(live,6800);
+ assert(batch.renewStandalone(all,1,true,6800,6800,learnAllFingers,6900));
+ batch.configure(live,6900);
+ assert(batch.renewStandalone(all,1,true,6900,6900,learnAllFingers,6900));
+ for(unsigned row=0;row<8;++row){
+  auto result=batch.takeLearningResult();
+  assert(result&&result->row==row&&result->applied==(row<7)&&result->samples==(row<7?3u:0u));
+ }
+ assert(!batch.takeLearningResult()&&batch.status(6900).learned==127);
+ // A button release starts one shared 1.5-second window for both hands.
+ const uint64_t clicked=7200,deadline=clicked+learningDurationMs;
+ assert(deadline==8700);
+ batch.configure(live,clicked);
+ assert(batch.renewStandalone(all,1,true,clicked,clicked,learnAllFingers,deadline));
+ for(unsigned row=0;row<8;++row)
+  for(unsigned sample=0;sample<3;++sample)
+   batch.forward(original,receiver,live[row]->scalar.component,.2f,0,clicked+sample+1);
+ batch.configure(live,deadline-1);
+ assert(batch.renewStandalone(all,1,true,deadline-1,deadline-1,learnAllFingers,deadline));
+ assert(!batch.takeLearningResult());
+ const auto stored=serializeBaselines(batch.baselines());
+ auto restored=parseBaselines(stored);
+ assert(restored[0]&&!restored[7]&&serializeBaselines(restored)==stored);
+ assert(!parseBaselines(stored+"0 duplicate .1\n")[0]);
+ restored[1]->serial="another-controller";
+ FingerBank reopened;
+ reopened.restoreBaselines(std::move(restored));
+ reopened.configure(live,9000);
+ assert(reopened.renewStandalone(all,10,true,9000,9000));
+ for(unsigned row:{0u,1u}){
+  const auto handle=live[row]->scalar.component;
+  reopened.forward(original,receiver,handle,.15f,0,9001);
+  reopened.forward(original,receiver,handle,.15f,0,9002);
+  assert(received==(row==0?0.f:.15f));
+ }
+ assert((reopened.status(9002).learned&3)==1);
+ reopened.forward(original,receiver,live[0]->scalar.component,0.f,0,9003);
+ assert(reopened.renewStandalone(all,10,true,9010,9010,0,9020));
+ assert(reopened.renewStandalone(all,10,true,9020,9020,0,9020));
+ auto idle=reopened.takeLearningResult();
+ assert(idle&&!idle->applied&&reopened.status(9020).cutoff[0]==320);
+ assert(reopened.renewStandalone(all,10,true,9030,9030,0,9040));
+ reopened.forward(original,receiver,live[1]->scalar.component,.1f,0,9035);
+ assert(reopened.renewStandalone(all,10,true,9040,9040,0,9040));
+ auto stableZero=reopened.takeLearningResult();
+ assert(stableZero&&stableZero->applied&&stableZero->samples==0);
+ assert(reopened.status(9040).cutoff[0]==10&&reopened.baselines()[0]->value==0.);
+ assert(!parseBaselines(stored,42)[0]);
+ assert(parseBaselines(serializeBaselines(reopened.baselines(),42),42)[0]->value==0.);
+ assert(batch.renewStandalone(all,1,true,deadline,deadline,learnAllFingers,deadline));
+ for(unsigned row=0;row<8;++row){
+  auto result=batch.takeLearningResult();
+  assert(result&&result->row==row&&result->samples==3&&result->applied);
+ }
+ assert(batch.renewStandalone(all,1,true,deadline+1,deadline+1,learnAllFingers,deadline));
+ assert(!batch.takeLearningResult());
  std::puts("PASS standalone authority: no PC proof, runtime required, UI expiry enforced");
  std::puts("PASS simulated1h continuous all8 renewal; physical trigger/value excluded");
  std::puts("PASS all8 bank: both hands/all fingers, manual selection, explicit dynamic learning, unrelated bypass, repeat ON/OFF, metadata expiry, disconnect and clock regression");

@@ -1,0 +1,63 @@
+[CmdletBinding()]
+param([string]$HeadsetPackage, [switch]$SkipTests)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$dist = Join-Path $root 'build/windows'
+if (-not $HeadsetPackage) {
+    $HeadsetPackage = Join-Path (Split-Path -Parent $root) 'FrameFingerTuning-ARM64.tar.gz'
+}
+$package = (Resolve-Path -LiteralPath $HeadsetPackage).Path
+if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw 'Missing headset archive.' }
+$keys = @('CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','FRAME_BUNDLE','FRAME_SHA','FRAME_PC_DRIVER','FRAME_AUTO')
+$saved = @{}
+foreach ($key in $keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
+function Confirm-FrameBuildStep([string]$Name) {
+    if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit $LASTEXITCODE)" }
+}
+Push-Location -LiteralPath $root
+try {
+    New-Item -ItemType Directory -Force -Path $dist | Out-Null
+    $env:CARGO_TARGET_DIR = Join-Path $dist 'target'
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=builder" + [char]31 + "--remap-path-prefix=$root=Source"
+    $env:FRAME_BUNDLE = $package
+    $env:FRAME_SHA = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+    $env:FRAME_PC_DRIVER = Join-Path $dist 'driver_framecurl_link.dll'
+    $env:FRAME_AUTO = Join-Path $env:CARGO_TARGET_DIR 'release/FrameCurlAuto.exe'
+    rustc --edition 2021 --crate-type cdylib -C opt-level=2 -C panic=abort -C strip=symbols src/curl/pc.rs -o "$env:FRAME_PC_DRIVER"
+    Confirm-FrameBuildStep 'PC driver'
+    cargo build --offline --locked --release --bin FrameCurlAuto
+    Confirm-FrameBuildStep 'Automatic relay'
+    cargo build --offline --locked --release --bin FrameFingerTuning
+    Confirm-FrameBuildStep 'Launcher'
+    if (-not $SkipTests) {
+        cargo test --offline --locked --release
+        Confirm-FrameBuildStep 'Cargo tests'
+        $test = Join-Path $dist 'curl-tests.exe'
+        rustc --edition 2021 --test src/curl/lib.rs -o "$test"
+        Confirm-FrameBuildStep 'Skeleton test build'
+        & $test
+        Confirm-FrameBuildStep 'Skeleton tests'
+    }
+    $launcher = Join-Path $dist 'FrameFingerTuning.exe'
+    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/FrameFingerTuning.exe') -Destination $launcher -Force
+    # PowerShell can return early for Windows GUI executables. Read and wait explicitly.
+    $info = [System.Diagnostics.ProcessStartInfo]::new($launcher, '--check')
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $check = $process.StandardOutput.ReadToEnd().Trim()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw 'Launcher self-check failed.' }
+    } finally { $process.Dispose() }
+    if ($check -ne "$((Get-Item -LiteralPath $package).Length) bytes   SHA256 $env:FRAME_SHA") { throw 'Embedded archive metadata mismatch.' }
+    Write-Output "Verified $check"
+    Write-Output "Built $launcher"
+} finally {
+    Pop-Location
+    foreach ($key in $keys) {
+        if ($null -eq $saved[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
+    }
+}

@@ -8,6 +8,10 @@ class Flow {
     bool observationSent_=false, activationSent_=false, failed_=false;
 public:
     Command next(std::string_view verdict, bool requested) {
+        if(verdict=="waiting"){
+            observationSent_=false;
+            activationSent_=false;
+        }
         if(failed_||!requested)return Command::None;
         if(verdict=="structurally_compatible"&&!observationSent_){
             observationSent_=true;return Command::Observe;

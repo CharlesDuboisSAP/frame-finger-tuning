@@ -1,4 +1,13 @@
 #include <limits>
+#ifdef FRAME_CURL
+#include "../correction/live-meters.hpp"
+extern "C" void framecurl_levels(int*,unsigned);
+extern "C" int framecurl_init(void*);
+extern "C" void framecurl_cleanup();
+extern "C" void framecurl_frame();
+extern "C" void framecurl_live(bool);
+extern "C" void framecurl_register(unsigned,unsigned long long,const char*);
+#endif
 #include <pwd.h>
 #if defined(FRAME_COMPAT_OBSERVATION_UI) && (!defined(FRAME_COMPAT_STRUCTURAL_AUDIT) || !defined(FRAME_SCALAR_STANDALONE_BETA) || !defined(FRAME_SCALAR_ALL_FINGERS_BETA) || !defined(FRAME_SCALAR_OFF_VTABLE_PROBE))
 #error Experimental observation requires the standalone structural-audit build
@@ -92,7 +101,8 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
     frame_supervision::FrameMonitorShadow continuousShadow;
     bool continuousEligible=false,uiFresh=false,pcOffFresh=false;
 #ifdef FRAME_SCALAR_ALL_FINGERS_BETA
-    uint64_t betaLearnUntil=0,betaNextStatus=0;int betaLearnRow=-1;std::string betaLearnId;
+    uint64_t betaLearnUntil=0,betaNextStatus=0;int betaLearnRow=-1;unsigned betaLearnApplied=0,betaLearnFinished=0,betaLearnMask=255;std::string betaLearnId;
+    std::optional<uint64_t> baselineReset;
     static std::string readBetaFile(const char* name,size_t limit){
         std::string path=statePath("settings-ui/");path+=name;
         int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return {};
@@ -102,13 +112,16 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         }
         close(fd);return count>0&&static_cast<size_t>(count)==body.size()?body:std::string{};
     }
-    static void writeBetaStatus(const std::string& content, const char* relative="settings-ui/beta-status.txt"){
+    static bool writeBetaStatus(const std::string& content, const char* relative="settings-ui/beta-status.txt"){
         std::string path=statePath(relative);
         auto pattern=path+".tmp-XXXXXX";std::vector<char> tmp(pattern.begin(),pattern.end());tmp.push_back(0);
-        int fd=mkstemp(tmp.data());if(fd<0)return;
-        bool ok=write(fd,content.data(),content.size())==static_cast<ssize_t>(content.size());if(close(fd)!=0)ok=false;
-        if(ok&&rename(tmp.data(),path.c_str())==0)return;
+        int fd=mkstemp(tmp.data());if(fd<0)return false;
+        bool ok=write(fd,content.data(),content.size())==static_cast<ssize_t>(content.size());
+        if(ok&&std::string_view(relative)=="settings-ui/dynamic-baselines.txt")ok=fsync(fd)==0;
+        if(close(fd)!=0)ok=false;
+        if(ok&&rename(tmp.data(),path.c_str())==0)return true;
         unlink(tmp.data());
+        return false;
     }
     void evaluateBeta(const frame_supervision::UiHeartbeat& ui,[[maybe_unused]] const frame_supervision::PcOffProof& proof,uint64_t now){
         frame_settings::Profile profile;
@@ -119,25 +132,60 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         if(!uiFresh||!pcOffFresh||!frame_settings::parse(text,profile))
 #endif
         {frame_off_probe::allFingers.off();return;}
+        if(baselineReset!=profile.baselineReset){
+            auto values=frame_beta::parseBaselines(readBetaFile("dynamic-baselines.txt",4096),profile.baselineReset);
+            if(profile.baselineReset)
+                writeBetaStatus(frame_beta::serializeBaselines(values,profile.baselineReset),"settings-ui/dynamic-baselines.txt");
+            frame_off_probe::allFingers.restoreBaselines(std::move(values));
+            baselineReset=profile.baselineReset;
+        }
         auto learn=readBetaFile("beta-learn.txt",160);std::istringstream input(learn);
         std::string tag,id,extra;int64_t stamp=0;int row=-1;auto wall=time(nullptr);
-        if((input>>tag>>stamp>>id>>row)&&!(input>>extra)&&tag=="FRAME_BETA_LEARN_1"&&stamp>=0&&stamp<=wall&&wall-stamp<=2&&id.size()==16&&row>=0&&row<8&&id!=betaLearnId){
+        if((input>>tag>>stamp>>id>>row)&&stamp>=0&&stamp<=wall&&wall-stamp<=2&&id.size()==16&&row>=0&&row<=frame_beta::learnAllFingers&&id!=betaLearnId){
             bool valid=true;for(char c:id)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))valid=false;
-            if(valid){betaLearnId=id;betaLearnRow=row;betaLearnUntil=now+1500;}
+            uint64_t start=now;
+            unsigned mask=255;
+            if(tag=="FRAME_BETA_LEARN_2"||tag=="FRAME_BETA_LEARN_3"){
+                uint64_t session=0,requestRevision=0;
+                valid=valid&&row==frame_beta::learnAllFingers&&(input>>start>>session>>requestRevision)&&
+                      session==ui.session&&requestRevision==ui.revision&&start<=now&&now-start<frame_beta::learningDurationMs;
+                if(tag=="FRAME_BETA_LEARN_3")valid=valid&&(input>>mask)&&mask<=255;
+            }else valid=valid&&tag=="FRAME_BETA_LEARN_1";
+            if(valid&&!(input>>extra)){
+                betaLearnId=id;betaLearnRow=row;betaLearnMask=mask;betaLearnApplied=0;betaLearnFinished=0;
+                betaLearnUntil=start+frame_beta::learningDurationMs;
+            }
         }
         const auto revision=(ui.session*uint64_t{1099511628211})^ui.revision;
 #ifdef FRAME_SCALAR_STANDALONE_BETA
-        frame_off_probe::allFingers.renewStandalone(profile,revision?revision:1,offProbe.active(),ui.observedMs,now,betaLearnRow,betaLearnUntil);
+        frame_off_probe::allFingers.renewStandalone(profile,revision?revision:1,offProbe.active(),ui.observedMs,now,betaLearnRow,betaLearnUntil,betaLearnMask);
 #else
         frame_off_probe::allFingers.renew(profile,revision?revision:1,offProbe.active(),ui.observedMs,proof.issuedMs,now,betaLearnRow,betaLearnUntil);
 #endif
-        if(auto result=frame_off_probe::allFingers.takeLearningResult()){
+        bool savedThisPass=false;
+        while(auto result=frame_off_probe::allFingers.takeLearningResult()){
+            if(result->applied&&!savedThisPass){
+                savedThisPass=writeBetaStatus(frame_beta::serializeBaselines(frame_off_probe::allFingers.baselines(),profile.baselineReset),
+                    "settings-ui/dynamic-baselines.txt");
+                if(!savedThisPass)logger->Log("FrameFingerLearn: learned baseline could not be saved");
+            }
             char line[128]{};
             std::snprintf(line,sizeof(line),"FrameFingerLearn: row=%u samples=%u result=%s",
                 result->row,result->samples,result->applied?"applied":"insufficient_samples");
             logger->Log(line);
-            writeBetaStatus("FRAME_LEARN_RESULT_2 "+std::to_string(time(nullptr))+" "+betaLearnId+" "+std::to_string(result->row)+" "+
-                std::to_string(result->samples)+" "+(result->applied?"applied":"insufficient")+"\n","settings-ui/learn-result.txt");
+            if(betaLearnRow==frame_beta::learnAllFingers){
+                betaLearnFinished|=1u<<result->row;
+                if(result->applied&&savedThisPass)betaLearnApplied|=1u<<result->row;
+            }else if(betaLearnRow==static_cast<int>(result->row)){
+                writeBetaStatus("FRAME_LEARN_RESULT_2 "+std::to_string(time(nullptr))+" "+betaLearnId+" "+std::to_string(result->row)+" "+
+                    std::to_string(result->samples)+" "+(result->applied?(result->samples<3?"zero":"applied"):"insufficient")+"\n","settings-ui/learn-result.txt");
+            }
+        }
+        if(betaLearnRow==frame_beta::learnAllFingers&&now>=betaLearnUntil&&
+           ((betaLearnFinished&betaLearnMask)==betaLearnMask||now-betaLearnUntil>=250)){
+            writeBetaStatus("FRAME_LEARN_BATCH_1 "+std::to_string(time(nullptr))+" "+betaLearnId+" "+
+                std::to_string(betaLearnApplied)+"\n","settings-ui/learn-result.txt");
+            betaLearnRow=-1;
         }
         offProbe.renewVerifiedObserver();
     }
@@ -149,6 +197,11 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         std::ostringstream text;text<<"FRAME_BETA_STATUS_1 "<<time(nullptr)<<' '<<(state.on?"ON":"OFF")<<' '<<state.present<<' '<<state.witnessed<<' '<<state.learned<<'\n';
         writeBetaStatus(text.str());
 #if defined(FRAME_COMPAT_OBSERVATION_UI) && defined(FRAME_SCALAR_OFF_VTABLE_PROBE)
+        std::ostringstream touch;
+        touch<<"FRAME_TOUCH_1 "<<time(nullptr);
+        for(unsigned row=0;row<8;++row)touch<<' '<<state.raw[row]<<' '<<state.cutoff[row];
+        touch<<'\n';
+        writeBetaStatus(touch.str(),"settings-ui/touch-status.txt");
         if(offProbe.restartRequired())writeBetaStatus("FRAME_COMPAT_STATUS_1 "+std::to_string(time(nullptr))+
             " restore_failed restart_required\n","settings-ui/compat-status.txt");
 #endif
@@ -381,6 +434,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
     std::array<std::string,8> experimentalOwners{};
     uintptr_t experimentalTable=0, experimentalEntry=0, experimentalBackend=0;
     uint64_t experimentalUi=0;
+    uint64_t experimentalRequestAfter=0;
 #endif
     void structuralCensus(frame_compat_check::Facts& f
 #ifdef FRAME_COMPAT_OBSERVATION_UI
@@ -399,6 +453,9 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             if(!snapshot.valid||before.serial!=after.serial||before.role!=after.role){f.censusStable=false;continue;}
             const unsigned side=after.role==vr::TrackedControllerRole_LeftHand?0:1;
             for(const auto& component:snapshot.components){
+                #ifdef FRAME_CURL
+                if(component.units==0)framecurl_register(index,component.handle,component.path.c_str());
+#endif
                 int finger=frame_beta::fingerForPath(component.path);
                 if(finger>=0&&component.units==0){
                     const unsigned row=side*4+static_cast<unsigned>(finger);
@@ -435,7 +492,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         const bool stop=requested("observe-stop.txt");
         auto log=[this](const char* message){logger->Log(message);};
         if(!offProbe.active()){
-            if(structuralStatus!="structurally_compatible none"||!start)return;
+            if(structuralStatus!="structurally_compatible none"||!start||start<experimentalRequestAfter)return;
             const auto hashes=frame_runtime_facts::hashRuntime();
             frame_compat_check::Facts facts;
             frame_runtime_facts::readStructure(structuralInput,facts);
@@ -464,6 +521,11 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             if(!frame_supervision::parseHeartbeat(latestHeartbeat,atAttach,latest,1500)||
                latest.session!=ui.session||atAttach<start||atAttach-start>=1500){
                 structuralStatus="rejected stale_consent";
+                return;
+            }
+            if(experimentalTable && (facts.table!=experimentalTable || facts.slots[3]!=experimentalEntry ||
+                                     facts.backend!=experimentalBackend)){
+                structuralStatus="rejected input_route_changed";
                 return;
             }
             experimentalTable=facts.table;experimentalEntry=facts.slots[3];experimentalBackend=facts.backend;
@@ -504,12 +566,25 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             enabled=trial.state()==State::Active;
             if(!restore)structuralStatus=std::string(enabled?"active ":trial.state()==State::Verified?"verified ":"observing ")+std::to_string(trial.witnessed());
         }
+        #ifdef FRAME_CURL
+        framecurl_live(!restore&&enabled&&fresh);
+#endif
         if(restore){
             offProbe.stop();
+            writeBetaStatus("", "settings-ui/touch-status.txt");
             structuralStatus=offProbe.restartRequired()?"restore_failed restart_required":stopped?"stopped none":std::string("rejected ")+reasonCode(reason);
             if(logger)logger->Log(("FrameCompat: "+structuralStatus).c_str());
             std::lock_guard<std::mutex> guard(frame_off_probe::observationMutex);
-            frame_off_probe::observation.restored(!offProbe.restartRequired(),false);
+            auto& trial=frame_off_probe::observation;
+            trial.restored(!offProbe.restartRequired(),false);
+            if(trial.rearmAfterDisconnect()){
+                // Publish a waiting state before asking the UI for fresh consent.
+                // Re-run the full structural check and census before reattaching.
+                structuralStatus="waiting none";
+                structuralDone=false;
+                structuralNext=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+                experimentalRequestAfter=frame_off_probe::observationMs()+2000;
+            }
         }else{
             auto tick=frame_off_probe::observationMs();
             frame_off_probe::allFingers.configure(bindings,tick);
@@ -683,6 +758,9 @@ public:
     vr::EVRInitError Init(vr::IVRDriverContext* context)override{
         if(!context||active)return vr::VRInitError_Driver_Failed;
         active=true;
+#ifdef FRAME_CURL
+        framecurl_init(context);
+#endif
         vr::EVRInitError error=vr::VRInitError_None;
         auto* log=static_cast<vr::IVRDriverLog*>(context->GetGenericInterface(vr::IVRDriverLog_Version,&error));
         if(error!=vr::VRInitError_None)log=nullptr;
@@ -799,6 +877,9 @@ public:
         return vr::VRInitError_None;
     }
     void Cleanup()override{
+#ifdef FRAME_CURL
+        framecurl_live(false);framecurl_cleanup();
+#endif
 #ifdef FRAME_SCALAR_CONTINUOUS_SHADOW
         continuousShadow.stop();continuousEligible=false;uiFresh=false;
 #endif
@@ -812,6 +893,20 @@ public:
     }
     const char* const* GetInterfaceVersions()override{return vr::k_InterfaceVersions;}
     void RunFrame()override{
+#ifdef FRAME_CURL
+        framecurl_frame();
+        static live_meter::Bus bus;
+        static uint64_t nextMeter=0;
+        const auto at=live_meter::stamp();
+        if(at>=nextMeter){
+            nextMeter=at+8000;
+            if(bus.requested(at)){
+                live_meter::Samples levels;
+                framecurl_levels(levels.data(),levels.size());
+                bus.publish(levels,at);
+            }
+        }
+#endif
         auto now=std::chrono::steady_clock::now();
 #ifdef FRAME_COMPAT_STRUCTURAL_AUDIT
         if(active&&!backend&&structuralInput){

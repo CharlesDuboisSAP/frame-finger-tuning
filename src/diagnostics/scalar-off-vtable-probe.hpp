@@ -87,15 +87,18 @@ inline int32_t update(void* receiver,uint64_t component,float value,double offse
         const auto now=observationMs();
         const auto address=reinterpret_cast<uintptr_t>(receiver);
         bool authorized=false;
+        uint64_t generation=0;
         {
             std::lock_guard<std::mutex> guard(observationMutex);
+            generation=observation.generation();
             authorized=now<experimentalLease.load(std::memory_order_acquire)&&observation.allows(component,address,value);
         }
         // False records this real call's receiver/result but never changes its
         // value or learns a baseline. No synthetic input and no replay.
         auto result=allFingers.forward(original,receiver,component,value,offset,now,authorized);
         std::lock_guard<std::mutex> guard(observationMutex);
-        observation.sample(component,address,value,result,observationMs());
+        if(generation==observation.generation())
+            observation.sample(component,address,value,result,observationMs());
         if(observation.state()==frame_observation::State::RestorePending)
             experimentalLease.store(0,std::memory_order_release);
         return result;
@@ -135,6 +138,7 @@ class Probe {
     bool attached=false;
 #ifdef FRAME_COMPAT_OBSERVATION_UI
     bool restartRequired_=false;
+    bool experimentalResident_=false;
 #endif
     std::chrono::steady_clock::time_point deadline{};
     bool protect(bool writable){return mprotect(page,pageSize,PROT_READ|(writable?PROT_WRITE:0))==0;}
@@ -175,9 +179,16 @@ public:
                           const frame_observation::Handles& handles,std::function<void(const char*)> logger){
         if(attached||restartRequired_||!table||!entry||!readonlyPage(table+24))return false;
         log=std::move(logger);
-        Dl_info self{};
-        if(!dladdr(reinterpret_cast<void*>(&update),&self)||!self.dli_fname||
-           !dlopen(self.dli_fname,RTLD_NOW|RTLD_NOLOAD|RTLD_NODELETE))return false;
+        if(experimentalResident_){
+            // Cached callbacks may still forward through the original entry.
+            if(resident.original.load(std::memory_order_acquire)!=reinterpret_cast<frame_scalar::ScalarUpdate>(entry))
+                return false;
+        }else{
+            Dl_info self{};
+            if(!dladdr(reinterpret_cast<void*>(&update),&self)||!self.dli_fname||
+               !dlopen(self.dli_fname,RTLD_NOW|RTLD_NOLOAD|RTLD_NODELETE))return false;
+            experimentalResident_=true;
+        }
         auto candidate=std::make_unique<frame_scalar::ReadonlySlotTransaction>(
             reinterpret_cast<uintptr_t*>(table+24),entry,reinterpret_cast<uintptr_t>(&update));
         {

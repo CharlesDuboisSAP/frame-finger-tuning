@@ -1,96 +1,70 @@
-# Frame Finger Correction
+# Frame Finger Tuning
 
-Steam Frameのコントローラーで、指を伸ばしてもアバターの指が曲がったままに見える症状を、指ごとのデッドゾーン補正で緩和します。補正はFrame本体で動作し、PCVRでもPC側の補正アプリは不要です。
+**English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-**Valve非公式の個人開発ツールです。** 導入前に[注意事項・免責](#注意事項免責)をお読みください。
+[Download v0.5.3 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.3/FrameFingerTuning-0.5.3.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
-## できること
+Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
-- 左右の人差し指・中指・薬指・小指を個別に選び、手動または学習モードで補正
-- ゴーグル内で補正ON/OFF、SteamVR自動起動、表示言語を設定
-- 補正値・言語・補正ON/OFFを保存し、次回起動時に引き継ぎ
-- SteamVR更新後も、内部の構造・入力検証に合格するビルドでは固定プロファイル追加なしで補正
+Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## 対応環境
+## What's new in 0.5.3
 
-Steam FrameのLinux ARM64版が対象です。v0.3.1はプレビュー版です。1台のFrameで、2026年11月8日の更新後のSteamVRベータに対する補正効果を確認しました。11月9日には今回の修正版で、保存済みONから準備操作なしの自動検証・左右8指の補正ONまで進むことをログで確認しました。すべての個体や将来のSteamVRビルドでの動作を保証するものではありません。
+- Install and pair with PC SteamVR closed. The driver loads on the next start. If SteamVR is already running, the installer reminds you to restart it afterward.
+- Thumb curl follows the entire calibrated range. A 10% calibrated touch now produces 10% curl before pose smoothing. Your own zero and full-touch settings still apply.
 
-| 判定 | 動作 |
+## Install once
+
+1. Install SteamVR on Windows x64 for PCVR. If it has never run, complete its initial setup once so the runtime and configuration paths exist. You can then close it.
+2. Connect the PC and Steam Frame to a trusted LAN. Follow [Valve's headset setup guide](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) to enable SSH and set the password for `steamos`. Start headset SteamVR, wake both controllers and hide the dashboard.
+3. Run the **single EXE** from Releases. Select a headset address or enter its private IPv4 address. Multiple addresses can belong to one headset. Check the address and verify the SSH fingerprint before accepting a new host.
+4. Enter the headset password and select **Install / update**. The installer checks versions, updates the headset if necessary, pairs this PC and registers background sync. Headset SteamVR may restart, interrupting a stream. Standalone players can use **Headset only** instead.
+5. Launch Steam Link on the headset. Close both dashboards and look for **Both hands synced** on the PC. You can close the PC window. Leave the headset app running and hide its dashboard.
+
+![PC setup and sync status with example addresses](docs/desktop-en.png)
+
+**Privacy.** Discovery uses local hostname resolution, Steam broadcast history and the last pairing. A suggested address is not proof of identity. Save login is optional and uses Windows Credential Manager for the selected address and host fingerprint. Use **Forget login** to delete it. Pairing uses a separate secret protected with Windows DPAPI. Do not share your installed data folder.
+
+## Calibrate in the headset
+
+| Step | What to do |
 | --- | --- |
-| 既知ビルド | 従来の固定ハッシュ・配置検証を通したうえで、保存したON/OFF設定に従います。 |
-| 未知ビルドで構造検証合格 | 通常の補正ON操作または保存済みON設定により、通常入力から経路を自動検証します。確認できた指から補正を開始し、全指の入力は待ちません。 |
-| 検証失敗 | 補正を有効にせず、画面に理由を表示します。強制有効化はできません。 |
+| Open hand | Release the triggers and lift both thumbs. Prepare for 3 seconds, then hold still for 1.5 seconds. Retry measures only missed fingers on the same page. |
+| Grip | Rest your thumbs on the usual controls, index fingers on triggers and middle fingers on grips. Keep ring fingers slightly higher and pinkies lower. Prepare for 2 seconds and hold a comfortable grip for 1.5 seconds. |
+| Ring and pinky | If the resting finger still curls, measure ring alone with pinky clear, then pinky alone with ring clear. Each hand must pass both steps. Measured correction replaces the simple 25% deadzone. |
+| Fine tuning | Blue shows raw input. Gray marks the base deadzone, yellow the effective threshold and red full touch. Green shows output. Tap blue to edit the base, or use Max to recalibrate one finger. |
 
-Controllerの接続・入力準備は時間切れなく待ちます。起動時に指を開いたり、曲げ伸ばししたりする準備は不要です。未知ビルドでは各指の最初の通常入力を変更せずに通し、呼び出し先・値・戻り値を確認してから補正します。入力値の変化や全指の同時確認は要求しません。通常入力が届かない間は、その指だけ補正せずに待ちます。補正ONと表示されるボタンは希望設定であり、実際の動作は画面下の状態表示で確認してください。
+![Headset fine tuning with simulated readings](docs/headset-en.png)
 
-## インストール・更新
+Test a slow half-curl, then lift the thumb and move it between the rest, stick and buttons. Lifting opens the thumb while retaining the last side position until contact resumes. The three displayed zero offsets correspond to −16, −2 and +25 mm, respectively. These are virtual positions. The sensors cannot measure free-space motion.
 
-1. [v0.3.1のリリースページ](https://github.com/wassan0330/frame-finger-correction/releases/tag/app-v0.3.1)を開きます。
-2. **既存版からの更新時は先にアプリを閉じ、設定を残して旧版をアンインストール**してください。配布アーカイブを展開したフォルダで `python3 stage-frame-release.py uninstall` を実行します。`--purge` は付けません。既存ドライバーへ重ねて導入する操作は拒否されます。
-3. Frame側SteamVRが動作している状態で、デスクトップモードのKonsoleからリリースページの1行コマンドを実行します。sudoは不要です。
-4. Frame側SteamVRを通常再起動します。
-5. ゴーグルの **「＋」→「プログラムを起動」→「Frame Finger Correction」** から開きます。
+## How it works
 
-1行コマンドの `--experimental` は、未知ビルド向けの検証機能を導入する指定です。検証を省略したり、補正を強制的に有効にしたりする指定ではありません。
+- **Headset input.** The C++ [finger bank](src/correction/frame-finger-bank.hpp) checks live controller identity and captures calibration ranges. During explicit zero calibration, fresh skeletal frames from the same hand can confirm stationary readings even if the scalar value has stopped changing.
+- **Pose generation.** [Rust channels](src/curl/channels.rs) normalize each reading once with `clamp((raw − low) / (high − low), 0, 1)`. [Separation](src/curl/separation.rs) reduces leakage into the weaker channel. [Thumb tracking](src/curl/thumb.rs) estimates lateral position from three weighted regions and rotates the thumb root about its local Y axis. [Pose blending](src/curl/poses.rs) uses open and closed OpenVR references.
+- **PCVR transport.** The [headset relay](scripts/auto-host.py) accepts a paired PC during a matching Steam Link session. TLS protects the stream. The [receiver](scripts/interpolate.rs) interpolates valid skeletons at a target of 100 Hz with a 12 ms buffer and stops using stale input after 75 ms. This rate is independent of sensor and game frame rates.
+- **Registration.** With SteamVR running, [the installer](scripts/autostart.rs) uses OpenVR Applications. While closed, [offline registration](scripts/pc_config.rs) updates the app manifest list and its auto-launch entry. The driver is registered through SteamVR's `vrpathreg`.
 
-## 補正の使い方
+## Compatibility and recovery
 
-1. 曲がり残りがある指を補正対象にします。
-2. **手動**では、`＋` / `−` でデッドゾーンを少しずつ調整します。伸ばしたときの曲がり残りが減り、曲げたときの反応が残る範囲にしてください。
-3. **学習**では、補正をONにし、対象指を伸ばして「学習」を押し、約1.5秒保ちます。受信サンプルの中央値を用い、3件未満なら前の学習値を維持します。値が変化しないと入力サンプルが不足する場合があります。
-4. 「補正」をON/OFFして違いを確認します。未知ビルドでも同じボタンを使い、検証開始・補正開始を別々に押す必要はありません。
-5. ON/OFFは変更時に保存されます。ONで終了していた場合は次回起動時にもONを希望し、未知ビルドでは検証に合格してから補正を再開します。OFFで終了していた場合は観測も補正も開始しません。
+SteamVR **2.19.7** is the build recorded in [compatibility.tsv](compatibility.tsv). Users have reported success on other 2.19.x builds. Unknown builds show a warning and still run compatibility checks. This project uses internal runtime interfaces, so a SteamVR update can break it. Games must use the supported skeletal input range. Button-only gestures and some avatar bindings may look different.
 
-「閉じる」でアプリを終了すると、その場の補正は停止しますが、保存したON/OFF設定は変わりません。SteamVRとの自動起動は別設定です。**学習した基準値はRAM上の一時値**なので、ドライバー再読み込み後は再学習してください。手動補正値や選択・言語は保存されます。
+- **No hand data?** Wake both controllers, hide the dashboards and check that sync is enabled. In **Activity log**, copy the session summary when reporting a problem. Include SteamVR versions, mode and steps to reproduce. Keep private logs and credentials out of issues.
+- **Disable / Enable** keeps pairing and calibration. **Uninstall** removes driver registrations, this PC's pairing and the selected saved login, retaining headset calibration. It restarts headset SteamVR. Restart PC SteamVR if it was running. Removing the headset driver affects every PC using it.
 
-## 困ったとき
+## Build and test
 
-| 症状 | 確認すること |
-| --- | --- |
-| ダッシュボードに見当たらない | 「＋」→「プログラムを起動」から開きます。 |
-| 接続・入力準備待ち | 両Controllerを接続してください。接続待ちの時間制限はありません。 |
-| 経路確認中 | 通常どおり使用してください。準備動作は不要です。確認できた指から補正します。 |
-| 未対応・復元未確認と表示 | 理由を記録してください。検証の再試行はFrame側SteamVRの通常再起動後に行います。無限の再接続試行はしません。 |
-| 補正ONだが入力はOFF | 希望設定と実際の状態は別です。画面下の検証結果・状態を確認してください。 |
-| 指を曲げにくい | 対象指のデッドゾーンを下げるか、補正対象から外します。 |
-| 入力がおかしい・復元未確認 | 補正OFFにしてアプリを閉じます。改善しない場合や再起動の案内が出た場合は、Frame側SteamVRを通常再起動してください。 |
+On Linux ARM64, use Rust, a C++17 compiler, Python 3.11+, OpenSSL, Cairo, EGL, OpenGL, pkg-config, binutils and the SteamVR SDK. Set `STEAMVR_ROOT` and `OPENVR_HEADERS` if needed. Run `sh scripts/build-headset.sh` and copy the resulting ARM64 archive to the Windows checkout.
 
-通常のON/OFF切り替えでは再起動は不要です。未知ビルドの初回観測はvrserverセッションにつき1回で、アプリ終了・切断・失敗後の再接続にはFrame側SteamVRの再起動が必要な場合があります。詳細は[互換性と検証](docs/compatibility.md)をご覧ください。
+On Windows x64, install Rust MSVC, Visual Studio C++ Build Tools and the Windows SDK. From the repository root run
 
-## アンインストール
-
-アプリを閉じ、Frame側SteamVRが動作している状態で、配布アーカイブを展開したフォルダから実行します。
-
-| 操作 | コマンド |
-| --- | --- |
-| 補正値・言語・ON/OFF設定を残して削除 | `python3 stage-frame-release.py uninstall` |
-| 設定・ログも含めて完全削除 | `python3 stage-frame-release.py uninstall --purge` |
-
-## ソースからビルド
-
-v0.3.1のタグ、またはAssetsの `frame-finger-correction-v0.3.1-source.tar.gz` を使います。古いv0.1.0の自動生成Source codeはREADMEのみだったため、v0.1.0の再ビルドには同リリースに添付したソースを使用してください。
-
-Frame上のC++17コンパイラ、Python 3.11以上、Cairoの開発ファイルとpkg-config、Valve OpenVRヘッダーとARM64ランタイムが必要です。既定ではヘッダーを `/opt/steamvr/tools/hellovr_vulkan_linux/src/openvr/headers`、ランタイムを `/opt/steamvr/bin/linuxarm64` から参照します。必要に応じて `STEAMVR_ROOT` / `OPENVR_HEADERS` を指定します。
-
-```sh
-FRAME_FINGER_RELEASE=1 FRAME_FINGER_RUNTIME=november-beta \
-FRAME_COMPAT_STRUCTURAL_AUDIT=1 FRAME_COMPAT_OBSERVATION_UI=1 \
-sh scripts/build-frame-finger.sh build/frame-finger
-python3 scripts/package-frame-runtime-candidate.py build/frame-finger frame-finger-correction-v0.3.1-arm64.tar.gz
+```powershell
+cargo fetch --locked
+.\scripts\build-windows.ps1 -HeadsetPackage .\FrameFingerTuning-ARM64.tar.gz
 ```
 
-テストは `python3 scripts/run-tests.py` で実行します。[テスト記録](docs/testing.md)も参照してください。自作部分は[MITライセンス](LICENSE)、同梱のValve OpenVRヘッダーは[個別のライセンス](third_party/openvr-driver/LICENSE)に従います。
+The build runs tests and checks the embedded archive. Find the EXE under `build/windows/`. The older bootstrap script targets an upstream release. Use the build scripts above for this fork.
 
-## 注意事項・免責
+**Validation for 0.5.3.** The headset was upgraded from 0.5.2 and restarted with calibration preserved. Offline registration was tested against isolated SteamVR configuration files. Unit tests cover light contact, all three thumb regions, repeat registration, malformed settings and the restart message. The running-PC installation prompt has not been tested in a live game.
 
-**Frame Finger Correctionは、Steam Frame向けに個人が開発した非公式のツールです。Valve Corporationの公式製品・公式機能ではなく、Valveによる承認やサポートを受けていません。**
-
-本ツールの開発には、コードの作成、調査、テストの補助に生成AI（OpenAI Codex）を使用しました。動作確認の範囲は以下のとおりです。
-
-本ツールは、指を伸ばしても曲がったままに見える症状を緩和するため、SteamVRの非公開インターフェースを使用し、実行中の指入力処理を一時的に変更します。SteamVR本体のファイルや、コントローラーのファームウェアは書き換えません。
-
-動作確認は、特定のSteamVRベータビルドと1台のSteam Frameで行っています。すべての端末、コントローラー、アプリでの動作や補正効果を保証するものではありません。SteamVRの更新などで互換性を確認できない場合、補正は有効になりません。
-
-本ツールは現状のまま提供されます。保証および責任に関する条件は、同梱の `LICENSE` をご確認ください。本ツールが公開されていることは、Valveや利用先のサービスがこの補正方式を許可していることを意味しません。
-
-適用法令で認められる範囲において、利用によって発生した損害について、作者は責任を負いません。
+[MIT license](LICENSE) · [Attribution](NOTICE.md) · [OpenVR license](third_party/openvr-driver/LICENSE) · [Third-party notices](scripts/THIRD-PARTY-NOTICES.txt)

@@ -3,6 +3,14 @@
 #include <cmath>
 
 namespace frame_correction {
+inline constexpr double minimumTouchDeadzone=.01;
+inline double fullTouchEndpoint(double cutoff,double fullTouch){
+    return std::min(1.,std::max(fullTouch,cutoff+.05));
+}
+inline double mapTouchRange(double input,double cutoff,double fullTouch){
+    const double end=fullTouchEndpoint(cutoff,fullTouch);
+    return std::clamp((input-cutoff)/(end-cutoff),0.,1.);
+}
 enum class DeadzoneMode { Manual, Dynamic };
 struct DeadzoneSettings {
     bool enabled=false;
@@ -11,6 +19,7 @@ struct DeadzoneSettings {
     double margin=0.02;
     double maximum=0.95;
     double updatePerSecond=0.02;
+    double fullTouch=1.;
 };
 // One instance per side and finger. State is RAM-only and never writes input.
 class FingerDeadzone {
@@ -19,14 +28,19 @@ class FingerDeadzone {
 public:
     void reset(){baseline=0;acquired=false;}
     bool ready()const{return acquired;}
+    bool maps(const DeadzoneSettings& s)const{
+        return s.enabled&&(s.mode==DeadzoneMode::Manual||acquired||s.fullTouch<1.);
+    }
     double threshold(const DeadzoneSettings& s)const{
-        return s.mode==DeadzoneMode::Manual?s.manual:std::min(s.maximum,baseline+s.margin);
+        if(s.mode==DeadzoneMode::Manual)return s.manual;
+        if(!acquired||baseline==0.)return minimumTouchDeadzone;
+        return std::clamp(baseline+s.margin,minimumTouchDeadzone,std::max(minimumTouchDeadzone,s.maximum));
     }
     static bool valid(const DeadzoneSettings& s){
         return std::isfinite(s.manual)&&std::isfinite(s.margin)&&std::isfinite(s.maximum)&&
             std::isfinite(s.updatePerSecond)&&s.manual>=0&&s.manual<=s.maximum&&
             s.margin>=0&&s.margin<=0.2&&s.maximum>=0&&s.maximum<=0.95&&
-            s.updatePerSecond>0&&s.updatePerSecond<=0.2;
+            s.updatePerSecond>0&&s.updatePerSecond<=0.2&&std::isfinite(s.fullTouch)&&s.fullTouch>=.25&&s.fullTouch<=1.;
     }
     // extendedConfirmed must come from deliberate user input, never inferred curl.
     // frozen prevents updates. Reconnection/serial change must call reset().
@@ -44,10 +58,9 @@ public:
         baseline=value;acquired=true;return true;
     }
     double map(double input,const DeadzoneSettings& s)const{
-        if(!s.enabled||!valid(s)||!std::isfinite(input)||input<0||input>1||
-           (s.mode==DeadzoneMode::Dynamic&&!acquired))return input;
+        if(!maps(s)||!valid(s)||!std::isfinite(input)||input<0||input>1)return input;
         double d=threshold(s);
-        return std::clamp((input-d)/(1-d),0.0,1.0);
+        return mapTouchRange(input,d,s.fullTouch);
     }
 };
 }

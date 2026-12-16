@@ -30,6 +30,7 @@ class Trial {
     State state_ = State::Idle;
     Reason reason_ = Reason::None;
     bool used_ = false;
+    uint64_t generation_ = 0;
     Handles handles_{};
     std::array<uintptr_t, 8> receivers_{};
     std::array<unsigned, 8> count_{};
@@ -48,6 +49,16 @@ public:
     // separately until its own raw call succeeds; no gesture or value change.
     static constexpr unsigned requiredSamples = 1, maxRestoreAttempts = 3;
     State state() const { return state_; }
+    uint64_t generation() const { return generation_; }
+    bool rearmAfterDisconnect() {
+        if (state_ != State::Rejected ||
+            (reason_ != Reason::SessionLost && reason_ != Reason::IdentityChanged))
+            return false;
+        Trial next;
+        next.generation_ = generation_;
+        *this = next;
+        return true;
+    }
     Reason reason() const { return reason_; }
     uint64_t verifiedAt() const { return verifiedAt_; }
     unsigned witnessed() const {
@@ -64,6 +75,7 @@ public:
             for (unsigned j = 0; j < i; ++j) if (handles[j] == handles[i]) return false;
         }
         used_ = true;
+        ++generation_;
         handles_ = handles;
         session_ = session;
         last_ = now;

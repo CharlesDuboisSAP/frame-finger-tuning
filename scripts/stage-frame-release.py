@@ -53,7 +53,7 @@ def install_desktop(path, launcher):
         temporary = Path(output.name)
         try:
             output.write(f'[Desktop Entry]\n{DESKTOP_MARKER}\nType=Application\n'
-                         f'Name=Frame Finger Correction\nExec="{executable}"\n'
+                         f'Name=Frame Finger Tuning\nName[zh_CN]=Frame 指尖调校\nExec="{executable}"\n'
                          'Terminal=false\nCategories=Utility;\n')
             output.flush()
             subprocess.run(['desktop-file-validate', temporary], check=True, timeout=10)
@@ -82,7 +82,7 @@ exec python3 -c 'import json,os,re; v=json.load(open("selection.json"))["current
         'source': 'builtin', 'applications': [{
             'app_key': 'frame.finger.correction.release', 'launch_type': 'binary',
             'binary_path_linux_arm': str(launcher), 'is_dashboard_overlay': True,
-            'strings': {'en_us': {'name': 'Frame Finger Correction'}},
+            'strings': {'en_us': {'name': 'Frame Finger Tuning'}, 'zh_cn': {'name': 'Frame 指尖调校'}},
         }],
     }))
 

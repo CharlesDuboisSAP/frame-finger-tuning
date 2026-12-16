@@ -64,7 +64,11 @@ Snapshot snapshotOnce(Reader& reader,uint64_t backend,uint32_t device){
         if(!reader.read(text,path,static_cast<size_t>(length)+1)||path[length]||
            std::memchr(path,0,static_cast<size_t>(length)+1)!=path+length)return {};
 #ifdef FRAME_SCALAR_ALL_FINGERS_BETA
+        #ifdef FRAME_CURL
+        if(std::strncmp(path,"/input/capsense/",16)!=0 && std::strcmp(path,"/input/trigger/value") && std::strcmp(path,"/input/grip/value"))continue;
+#else
         if(frame_beta::fingerForPath(path)<0)continue;
+#endif
 #else
         if(std::strcmp(path,"/input/capsense/ring")&&std::strcmp(path,"/input/capsense/pinky"))continue;
 #endif

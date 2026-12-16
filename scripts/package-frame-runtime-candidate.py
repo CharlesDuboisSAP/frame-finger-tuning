@@ -28,7 +28,26 @@ for name in tuple(files)[:3]:
         parser.error(f'Expected ARM64 ELF: {name}')
 payload['payload.json'] = json.dumps({name: hashlib.sha256(data).hexdigest()
                                       for name, data in payload.items()}, sort_keys=True).encode()
-payload['install.sh'] = b'#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec python3 ./stage-frame-release.py stage "$@"\n'
+payload['render-frame-controller.py'] = (root / 'scripts/render-frame-controller.py').read_bytes()
+payload['hands-icon.png'] = (root / 'assets/hands-icon.png').read_bytes()
+payload['NOTICE.md'] = (root / 'NOTICE.md').read_bytes().replace(
+    b'third_party/openvr-driver/LICENSE', b'OPENVR-LICENSE')
+payload['install.sh'] = b'''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+python3 ./stage-frame-release.py stage "$@"
+assets="$HOME/.local/share/frame-finger-release/visual-assets"
+models=/opt/steamvr/drivers/frame_controller/resources/rendermodels
+for option in "$@"; do
+    if [ "$option" = --dashboard ]; then
+        install -D -m 644 ./hands-icon.png "$assets/hands-icon.png"
+        if [ -d "$models" ] && { [ ! -f "$assets/left.png" ] || [ ! -f "$assets/right.png" ]; }; then
+            python3 ./render-frame-controller.py "$assets" || printf '%s\n' "Controller illustrations are unavailable."
+        fi
+        break
+    fi
+done
+'''
 with tarfile.open(args.output, 'x:gz') as archive:
     for name, data in payload.items():
         entry = tarfile.TarInfo(name)

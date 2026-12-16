@@ -32,6 +32,25 @@ def wait_for_ui(ui, stopping):
         time.sleep(.25)
 
 
+def experimental_driver_loaded(library, expected_hash):
+    if library.is_symlink() or not library.is_file():
+        return False
+    import hashlib
+    with library.open('rb') as stream:
+        info = os.fstat(stream.fileno())
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != expected_hash:
+            return False
+    pids = subprocess.run(['pgrep', '-x', 'vrserver'], check=False, capture_output=True, text=True).stdout.split()
+    if len(pids) != 1:
+        return False
+    with Path(f'/proc/{pids[0]}/maps').open(encoding='utf-8') as maps:
+        for line in maps:
+            fields = line.split()
+            if len(fields) == 6 and fields[5] == str(library) and 'x' in fields[1] and int(fields[4]) == info.st_ino:
+                return True
+    return False
+
+
 def main(release=None):
     spec = importlib.util.spec_from_file_location('frame_agent', (release or BASE) / 'frame-finger-beta-agent.py')
     module = importlib.util.module_from_spec(spec)
@@ -52,9 +71,12 @@ def main(release=None):
     nov_server = '430c259a8e47ef94824462d98dd0d5bc78d0d1b0ed2f0e2c50e9562982fe06ad'
     nov_cv = 'e54b20b9aba50b63b80a37e6b7d7b61454808dedd3f967d8c81f0c9460d18b7b'
     packaged_nov = False
+    experimental = False
     if release:
         binary = (release / 'driver_frame_finger_standalone.so').read_bytes()
         packaged_nov = nov_server.encode() in binary and nov_cv.encode() in binary
+        experimental = (b'FrameCompat: experimental-observation-v1' in binary
+                        and b'observe-activate.txt' in agent.ui_path().read_bytes())
     if trial:
         agent.driver_hash = NOV_DRIVER_HASH
     if trial or packaged_nov:
@@ -88,6 +110,21 @@ def main(release=None):
             return
         if ui.poll() is not None or not agent.ui_info().get('alive'):
             raise RuntimeError(f'UI did not become ready (exit={ui.poll()})')
+        if experimental:
+            # This release has its own native run-time validation and lifecycle.
+            # The legacy fixed-fingerprint supervisor cannot start this route.
+            try:
+                present = experimental_driver_loaded(module.LIB, agent.driver_hash)
+            except OSError as error:
+                present = False
+                log.warning('Could not confirm loaded experimental driver: %s', error)
+            if not present:
+                write_issue('RESTART_REQUIRED')
+                log.warning('Experimental release driver not loaded')
+            else:
+                log.info('Experimental release driver loaded; native compatibility checks govern correction')
+            wait_for_ui(ui, lambda: stopping)
+            return
         try:
             agent.prepare(reuse_ui=True)
             log.info("Correction session prepared")
