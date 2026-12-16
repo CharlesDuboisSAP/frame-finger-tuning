@@ -30,6 +30,9 @@ impl Drop for Vr {
     }
 }
 pub fn manifest(cmd: &str) -> io::Result<()> {
+    manifest_status(cmd).map(|_| ())
+}
+pub fn manifest_status(cmd: &str) -> io::Result<bool> {
     let root = pc_dir()?;
     let exe = root.join("FrameCurlAuto.exe");
     let path = root.join("framecurl-auto.vrmanifest");
@@ -132,8 +135,8 @@ pub fn manifest(cmd: &str) -> io::Result<()> {
             }
             println!("SteamVR launch={code}");
         }
+        Ok((a.installed)(k) && (a.get)(k))
     }
-    Ok(())
 }
 fn pair_id() -> io::Result<String> {
     if let Ok(v) = pairing::load() {

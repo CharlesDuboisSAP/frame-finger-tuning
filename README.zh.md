@@ -2,23 +2,26 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v0.5.3](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.3/FrameFingerTuning-0.5.3.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v0.5.4](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.4/FrameFingerTuning-0.5.4.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 0.5.3 更新
+## 0.5.4 更新
 
-- 电脑端 SteamVR 关闭时可以直接安装并配对，下次启动自动生效。运行中安装会提示完成后重启电脑端 SteamVR。
-- 去掉拇指额外的 15% 弯曲死区。校准后的 10% 输入直接对应平滑前的 10% 弯曲。你的归零和满触设置继续生效。
+- 安装不再比对 SteamVR 或头显系统版本。启动后仍检查实际接口、面板和手骨连接。
+- 选择「一键安装」后，若 PC 和头显与当前安装包相符，驱动注册、自启和配对也齐全，就跳过安装和重启。无需联网检查 GitHub。
+- 安装程序识别 frame-finger-correction 和 frame-finger-tuning 共用的标准目录。旧版或残留文件会先移出，再安装新版。保留本项目的个人校准，不导入上游旧版配置。写入或注册失败时尝试恢复旧文件。成功安装后不保留旧驱动。
+- 卸载时仅保留本项目的校准。直接卸载两个上游插件会清除其旧设置。安装来源无法确认时使用全新配置。
+- 遇到问题请打开「执行日志」并复制。日志列出 PC 和头显命令、退出码及耗时，省略原始终端输出、IP 和凭据。查询命令可能正常返回非零退出码，例如没有串流时 pgrep 返回 1。
 
 ## 第一次使用
 
 1. PCVR 用户先安装 Windows x64 版 SteamVR。全新环境请完成一次初始化，让 SteamVR 生成运行时与配置路径，随后可以关闭。
 2. 电脑和头显连接同一可信局域网。按 [Valve 官方教程](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) 打开头显 SSH，设置 `steamos` 密码。启动头显 SteamVR，唤醒左右手柄，收起面板。
 3. 打开下载的 EXE，自动发现或手动填写头显内网 IPv4。多链路可能显示同一台头显的多个地址，选一个可用地址即可。第一次连接请核对主机指纹。
-4. 输入密码，点 **一键安装**。程序会检查版本，按需更新头显、重启头显 SteamVR、安装电脑驱动并配对。重启会中断串流。只玩一体机可选首页下方的「仅管理头显」。
+4. 输入密码，点 **一键安装**。程序会检查已安装的插件和配对，按需更新头显、重启头显 SteamVR、安装电脑驱动并配对。重启会中断串流。只玩一体机可选首页下方的「仅管理头显」。
 5. 在头显打开 Steam Link。收起两端面板，电脑显示「双手同步中」即可进入游戏。电脑窗口可关闭，头显调校应用请保持运行。
 
 ![电脑调校中心，图中为示例地址](docs/desktop-zh.png)
@@ -50,7 +53,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 [构建清单](compatibility.tsv) 已核验 SteamVR **2.19.7**，其他部分 2.19.x 版本有用户反馈可用。未知构建会提示并继续校验。应用依赖部分内部接口，SteamVR 更新后可能失效。仅以按键判断手势的游戏或部分模型可能看不到相同动作。
 
 - 没有数据时请唤醒手柄、收起面板、确认同步已启用。反馈问题可复制「执行日志」摘要，说明版本、模式和复现步骤。不要上传原始日志、密码或配对文件。
-- 「一键禁用」保留配对和校准，「一键启用」恢复使用。「一键卸载」移除双端驱动注册、本机配对及所选地址凭据，保留头显校准。头显 SteamVR 会重启，电脑 SteamVR 如在运行也需重启。卸载头显驱动会影响连接该设备的其他电脑。
+- 「一键禁用」保留配对和校准，「一键启用」恢复使用。「一键卸载」移除双端驱动注册、本机配对及所选地址凭据，仅保留本项目的头显校准。头显 SteamVR 会重启，电脑 SteamVR 如在运行也需重启。卸载头显驱动会影响连接该设备的其他电脑。
 
 ## 构建和测试
 
@@ -63,6 +66,6 @@ cargo fetch --locked
 .\scripts\build-windows.ps1 -HeadsetPackage .\FrameFingerTuning-ARM64.tar.gz
 ```
 
-0.5.3 已完成头显实机升级、自动重启与校准保留验证。电脑关闭状态使用隔离配置测试注册。单元测试覆盖轻触、三个拇指区域、重复注册、异常配置和重启提示。运行中安装提示尚未在游戏会话中实测。旧引导脚本指向上游发行版，构建本版请使用上述命令。
+**0.5.4 测试情况**　46 项 Rust 测试和 20 项 Python 测试通过。分别模拟从 0.5.1、0.5.2 和 0.5.3 升级，8 个校准和设置文件的哈希均保持一致。本版迁移与重启流程尚未在头显实机上验证。
 
 [MIT 许可](LICENSE) · [项目来源](NOTICE.md) · [OpenVR 许可](third_party/openvr-driver/LICENSE) · [第三方声明](scripts/THIRD-PARTY-NOTICES.txt)

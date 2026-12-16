@@ -548,9 +548,9 @@ impl Desk {
     fn note(&mut self, s: impl Into<String>, c: C) {
         self.notice = Some((s.into(), c, Instant::now() + Duration::from_secs(7)));
     }
-    fn record(&mut self, text: &'static str) {
+    fn record(&mut self, text: &str) {
         let seconds = self.opened.elapsed().as_secs();
-        if self.log.len() >= 150 {
+        if self.log.len() >= 500 {
             self.log.pop_front();
         }
         self.log.push_back(format!(
@@ -640,13 +640,14 @@ impl Desk {
                 Err(_) => Event::Done(Err("操作已停止，请重试。")),
             };
             match event {
+                Event::Detail(s) => self.record(&s),
                 Event::Step(t) => {
                     self.record(t);
                     self.note(t, AMBER);
                 }
                 Event::Version(v, disabled) => {
                     self.disabled = disabled;
-                    if self.log.len() >= 150 {
+                    if self.log.len() >= 500 {
                         self.log.pop_front();
                     }
                     self.log.push_back(format!("Frame   {}", v));
@@ -893,7 +894,7 @@ impl Desk {
             });
             label(
                 ui,
-                "仅使用一体机时，安装头显驱动即可。卸载会保留校准。",
+                "仅使用一体机时，安装头显驱动即可。卸载仅保留本项目校准。",
                 14.,
                 MUTED,
             );
@@ -939,7 +940,14 @@ impl Desk {
                 MUTED,
             );
             for line in self.log.iter().rev() {
-                label(ui, line, 15., TEXT);
+                let color = if line.contains("rc=") && !line.contains("[ok ") {
+                    AMBER
+                } else if line.contains("Frame ·") {
+                    MUTED
+                } else {
+                    TEXT
+                };
+                label(ui, line, 15., color);
             }
         });
     }
@@ -958,7 +966,7 @@ impl Desk {
                 [
                     "配对成功后，SteamVR 自动启动后台同步。只有手动打开本程序才显示首页。",
                     "同一台头显可能显示多个地址。选可用的地址即可，不必为每条链路配对。",
-                    "禁用保留设置。卸载会删除本机配对，头显校准仍保留。",
+                    "禁用保留设置。卸载会删除本机配对，仅保留本项目校准。",
                 ],
             ),
             (
@@ -1092,8 +1100,8 @@ impl eframe::App for Desk {
                         ui,
                         match act {
                             "forget"=>"仅删除当前地址保存在 Windows 中的 SSH 凭据。",
-                            "frame_remove"=>"将移除头显驱动并重启头显 SteamVR，串流会中断。保留校准。",
-                            _=>"将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。保留校准。",
+                            "frame_remove"=>"将移除头显驱动并重启头显 SteamVR，串流会中断。仅保留本项目校准，清除上游旧配置。",
+                            _=>"将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",
                         },
                         15.,
                         AMBER,
@@ -1237,7 +1245,10 @@ pub fn open(args: &[String]) -> io::Result<()> {
                     "已找到候选地址，请核对头显。",
                     "查询版本",
                     "正在连接头显并校验指纹…",
-                    "正在检查头显版本和安装状态…",
+                    "正在检查头显安装和串流状态…",
+                    "Frame · pgrep vrlinkrunthread  [ok  rc=1  7 ms]",
+                    "Frame · systemctl is-active steamvr  [ok  rc=0  12 ms]",
+                    "Frame · python3 (SSH)  [ok  rc=0  80 ms]",
                     "头显驱动与面板运行正常。",
                 ] {
                     desk.record(line);

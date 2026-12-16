@@ -1,5 +1,8 @@
-"""Check the installer distinguishes experimental registration from authorization."""
+"""Registration must not read SteamVR binaries or check a system version."""
 import importlib.util
+import sys, types
+if sys.platform=='win32':
+    sys.modules.setdefault('fcntl',types.SimpleNamespace(LOCK_NB=1,LOCK_EX=2,flock=lambda *args:None))
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,28 +15,17 @@ spec.loader.exec_module(stage)
 
 
 class ExperimentalRegistrationTests(unittest.TestCase):
-    def test_unknown_runtime_requires_opt_in_and_both_capability_markers(self):
+    def test_no_runtime_version_gate(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             release = root / 'releases' / 'test'
             release.mkdir(parents=True)
             driver = release / 'driver_frame_finger_standalone.so'
-            driver.write_bytes(
-                b'cb97844fb2f315637bf3ef3ae9620052c4f3a1e8d537a4933b5010ce11be5b72 '
-                b'44e19eeb547a3663c8db3b77b5743cca6596c4fa5e03d6348e83320b686d1e83 '
-                b'/.local/share/frame-finger-release/state/ FrameCompat: experimental-observation-v1')
-            ui = release / 'frame-finger-settings-beta'
-            ui.write_bytes(b'ordinary UI')
-            with patch.object(stage, 'digest', return_value='unknown'), patch.object(stage.subprocess, 'run') as run:
-                with self.assertRaisesRegex(RuntimeError, 'Unsupported SteamVR'):
-                    stage.driver_command(root, 'register', 'test')
-                with self.assertRaisesRegex(RuntimeError, 'Unsupported SteamVR'):
-                    stage.driver_command(root, 'register', 'test', experimental=True)
-                run.assert_not_called()
-                ui.write_bytes(b'observe-activate.txt')
+            driver.write_bytes(b'/.local/share/frame-finger-release/state/')
+            with patch.object(stage, 'digest', side_effect=AssertionError), patch.object(stage.subprocess, 'run') as run:
                 run.side_effect = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 1),
                                    subprocess.CompletedProcess([], 0)]
-                stage.driver_command(root, 'register', 'test', experimental=True)
+                stage.driver_command(root, 'register', 'test')
                 self.assertEqual([call.args[0][1] for call in run.call_args_list],
                                  ['finddriver', 'finddriver', 'adddriver'])
 

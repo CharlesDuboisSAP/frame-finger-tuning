@@ -37,10 +37,132 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub enum Event {
     Step(&'static str),
     Version(String, bool),
+    Detail(String),
     Done(Result<&'static str>),
 }
 fn step(tx: &Sender<Event>, stage: &'static str) {
     let _ = tx.send(Event::Step(stage));
+}
+// Only accept enumerated operations, bounded numbers and reason codes.
+// stderr can contain full command lines, private paths and pairing data.
+fn diagnostic(line: &[u8]) -> Option<String> {
+    let mut parts = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
+    if parts.next()? != "FFT1" {
+        return None;
+    }
+    let task = match parts.next()? {
+        "stream" => "pgrep vrlinkrunthread",
+        "active" => "systemctl is-active steamvr",
+        "start" => "systemctl start steamvr",
+        "restart" => "systemctl restart steamvr",
+        "enabled" => "systemctl is-enabled framecurl-auto",
+        "service-daemon-reload" => "systemctl daemon-reload",
+        "service-enable" => "systemctl enable framecurl-auto",
+        "service-disable" => "systemctl disable framecurl-auto",
+        "service-restart" => "systemctl restart framecurl-auto",
+        "service-is-active" => "systemctl is-active framecurl-auto",
+        "cert-check" => "openssl x509 -checkend",
+        "cert-generate" => "openssl req",
+        "reference" => "python3 reference.py",
+        "reuse" => "reference.bin (cached)",
+        "install" => "sh install.sh --dashboard --driver",
+        "uninstall" => "python3 stage-frame-release.py uninstall",
+        "removedriver" => "vrpathreg removedriver frame_finger_correction",
+        "adddriver" => "vrpathreg adddriver frame_finger_correction",
+        "find-audit" => "vrpathreg finddriver frame_scalar_audit",
+        "find-driver" => "vrpathreg finddriver frame_finger_correction",
+        "dashboard-register" => "dashboard register",
+        "dashboard-unregister" => "dashboard unregister",
+        "dashboard-enable" => "dashboard enable",
+        "desktop" => "desktop-file-validate",
+        "archive" => "SHA-256 + tar",
+        "paths" => "check installation paths",
+        "backup" => "move previous files to temporary backup",
+        "settings" => "prepare calibration",
+        "keep-settings" => tr("已保留本项目校准。"),
+        "reset-settings" => tr("使用全新配置，不继承上游设置。"),
+        "purge-settings" => tr("已移除旧插件配置。"),
+        "close" => "close panel",
+        "rollback" => "restore previous installation",
+        "restored" => "previous installation restored",
+        "cleaned" => "cleanup complete",
+        "manager" => "manage-head.py",
+        "heartbeat" => "SteamVR startup verification",
+        "current" => "current release verified",
+        "legacy" => "previous installation detected",
+        "fresh" => "no installation found",
+        "paired" => "sync service and pairing found",
+        "unpaired" => "sync setup required",
+        "ssh" => "python3 (SSH)",
+        _ => return None,
+    };
+    let code = parts.next()?.parse::<i16>().ok()?;
+    let ms = parts.next()?.parse::<u32>().ok()?;
+    let reason = parts.next()?;
+    if parts.next().is_some()
+        || !(-255..=255).contains(&code)
+        || ms > 600000
+        || !matches!(
+            reason,
+            "ok" | "failed"
+                | "permission"
+                | "space"
+                | "missing"
+                | "readonly"
+                | "conflict"
+                | "poses"
+                | "openvr"
+                | "timeout"
+                | "busy"
+                | "os"
+                | "invalid"
+                | "incomplete"
+                | "registry"
+                | "stream"
+                | "path"
+                | "reference"
+                | "archive"
+                | "cleanup"
+                | "dashboard"
+                | "restore"
+                | "verify"
+                | "restart"
+                | "start"
+                | "device"
+                | "install"
+                | "remove"
+                | "absent"
+        )
+    {
+        return None;
+    }
+    Some(format!("Frame · {task}  [{reason}  rc={code}  {ms} ms]"))
+}
+
+#[derive(Default)]
+struct TraceReader {
+    line: Vec<u8>,
+    accepted: usize,
+}
+impl TraceReader {
+    fn feed(&mut self, data: &[u8], tx: &Sender<Event>) {
+        for &b in data {
+            if self.accepted >= 256 {
+                break;
+            }
+            if b == b'\n' {
+                if self.line.len() <= 128 {
+                    if let Some(msg) = diagnostic(&self.line) {
+                        let _ = tx.send(Event::Detail(msg));
+                        self.accepted += 1;
+                    }
+                }
+                self.line.clear();
+            } else if self.line.len() <= 128 {
+                self.line.push(b);
+            }
+        }
+    }
 }
 fn confirm(text: &str) -> bool {
     #[cfg(test)]
@@ -103,10 +225,16 @@ impl client::Handler for Host {
 }
 struct Connection {
     session: client::Handle<Host>,
+    tx: Sender<Event>,
     fingerprint: String,
 }
 impl Connection {
-    async fn login(ip: Ipv4Addr, pin: Option<String>, password: &str) -> Result<Self> {
+    async fn login(
+        ip: Ipv4Addr,
+        pin: Option<String>,
+        password: &str,
+        tx: &Sender<Event>,
+    ) -> Result<Self> {
         if password.is_empty() || password.contains('\0') {
             return Err("请输入头显 SSH 密码。");
         }
@@ -163,6 +291,7 @@ impl Connection {
         }
         Ok(Self {
             session,
+            tx: tx.clone(),
             fingerprint: fp,
         })
     }
@@ -180,6 +309,8 @@ impl Connection {
             channel.eof().await.map_err(|_| REMOTE)?;
             let mut out = Zeroizing::new(Vec::new());
             let mut success = false;
+            let mut logs = TraceReader::default();
+            let started = Instant::now();
             while let Some(msg) = channel.wait().await {
                 match msg {
                     ChannelMsg::Data { data } => {
@@ -188,7 +319,20 @@ impl Connection {
                         }
                         out.extend_from_slice(&data);
                     }
-                    ChannelMsg::ExitStatus { exit_status } => success = exit_status == 0,
+                    ChannelMsg::ExtendedData { data, ext: 1 } => logs.feed(&data, &self.tx),
+                    ChannelMsg::ExitStatus { exit_status } => {
+                        success = exit_status == 0;
+                        let reason = if success { "ok" } else { "failed" };
+                        if let Some(line) = diagnostic(
+                            format!(
+                                "FFT1 ssh {exit_status} {} {reason}",
+                                started.elapsed().as_millis()
+                            )
+                            .as_bytes(),
+                        ) {
+                            let _ = self.tx.send(Event::Detail(line));
+                        }
+                    }
                     ChannelMsg::Failure => return Err(REMOTE),
                     ChannelMsg::Close => break,
                     _ => (),
@@ -203,7 +347,10 @@ impl Connection {
         .map_err(|_| TIMEOUT)?
     }
     async fn manage(&self, op: &str, approved: bool) -> Result<serde_json::Value> {
-        if !matches!(op, "query" | "install" | "disable" | "enable" | "uninstall") {
+        if !matches!(
+            op,
+            "inspect" | "query" | "install" | "disable" | "enable" | "uninstall"
+        ) {
             return Err(REMOTE);
         }
         let cmd = format!(
@@ -213,7 +360,20 @@ impl Connection {
             if approved { "confirmed" } else { "normal" },
             env!("FRAME_SHA")
         );
-        let body = if matches!(op, "query" | "disable") {
+        let meta;
+        let body = if op == "inspect" {
+            use sha2::{Digest, Sha256};
+            let peer = pairing::load().unwrap_or_default();
+            meta = serde_json::to_vec(&serde_json::json!({
+                "release":env!("FRAME_RELEASE"),
+                "id":peer["id"].as_str().filter(|s| pairing::valid_id(s)).unwrap_or(""),
+                "port":peer["port"].as_u64(),
+                "sender":format!("{:x}",Sha256::digest(RELAY.as_bytes())),
+                "host":format!("{:x}",Sha256::digest(include_bytes!("auto-host.py"))),
+            }))
+            .map_err(|_| LOCAL)?;
+            meta.as_slice()
+        } else if matches!(op, "query" | "disable") {
             &[][..]
         } else {
             PAYLOAD
@@ -223,7 +383,14 @@ impl Connection {
         if let Some(code) = info["error"].as_str() {
             return Err(problem(code));
         }
-        if valid_version(&info).is_none() {
+        if op == "inspect" {
+            if ["present", "stream", "current", "paired"]
+                .iter()
+                .any(|&k| !info[k].is_boolean())
+            {
+                return Err(REMOTE);
+            }
+        } else if valid_version(&info).is_none() {
             return Err(REMOTE);
         }
         Ok(info)
@@ -250,8 +417,12 @@ fn problem(code: &str) -> &'static str {
         "busy" => "头显调校面板仍在运行，请退出后重试。",
         "start" => "无法启动头显 SteamVR，请在头显上启动后重试。",
         "restart" | "verify" | "dashboard" => "头显已写入，但启动验证未通过，请检查头显 SteamVR。",
-        "newer" => "头显版本较新，已阻止降级。",
-        "invalid" | "incomplete" => "头显安装不完整或版本无法验证，已保留现有文件。",
+        "path" => "插件路径含链接或其他应用文件，已停止清理。",
+        "registry" => "无法读取或更新头显驱动注册，请检查 OpenVR 配置。",
+        "cleanup" => "旧面板注销失败，请重启头显 SteamVR 后再试。",
+        "restore" => "自动恢复未完成，已保留迁移备份。请复制执行日志。",
+        "install" => "头显驱动安装失败，请检查磁盘空间和 SteamVR 状态。",
+        "invalid" | "incomplete" => "无法读取头显插件状态，请尝试一键安装。",
         "absent" => "未安装头显驱动，请先点击一键安装。",
         "timeout" => TIMEOUT,
         "remove" => "头显卸载未完成，请检查面板是否已退出。",
@@ -259,10 +430,64 @@ fn problem(code: &str) -> &'static str {
         _ => REMOTE,
     }
 }
-fn remove_local() -> Result<()> {
+fn pc_files_current(root: &std::path::Path, paths: &serde_json::Value) -> bool {
+    let dir = root.join("framecurl_link");
+    let manifest = fs::read(root.join("framecurl-auto.vrmanifest"))
+        .ok()
+        .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
+        .unwrap_or_default();
+    let app = &manifest["applications"][0];
+    let eq_path = |s: &str, p: &std::path::Path| {
+        s.replace('/', "\\")
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(&p.to_string_lossy())
+    };
+    paths["external_drivers"].as_array().is_some_and(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| eq_path(s, &dir))
+            .count()
+            == 1
+    }) && root.join("auto.enabled").is_file()
+        && app["app_key"] == "frame.finger.tuning.autosync"
+        && app["binary_path_windows"]
+            .as_str()
+            .is_some_and(|s| eq_path(s, &root.join("FrameCurlAuto.exe")))
+        && fs::read_to_string(dir.join("driver.vrdrivermanifest"))
+            .is_ok_and(|m| m.trim() == MANIFEST)
+        && fs::read(dir.join("bin/win64/driver_framecurl_link.dll"))
+            .ok()
+            .as_deref()
+            == Some(super::DRIVER)
+        && fs::read(root.join("FrameCurlAuto.exe")).ok().as_deref()
+            == Some(include_bytes!(env!("FRAME_AUTO")))
+}
+fn pc_current(ip: Ipv4Addr) -> io::Result<bool> {
+    let paths: serde_json::Value =
+        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+    let peer = pairing::load()?;
+    Ok(peer["host"] == ip.to_string()
+        && peer["key"].as_array().is_some_and(|k| k.len() == 32)
+        && peer["cert"].as_array().is_some_and(|c| c.len() > 128)
+        && pc_files_current(&pc_dir()?, &paths))
+}
+fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
+    pc_setup_logged(remove, |s| {
+        let _ = tx.send(Event::Detail(s));
+    })
+    .map_err(|e| {
+        let _ = tx.send(Event::Detail(format!(
+            "PC · framecurl_link [{:?}, OS={}]",
+            e.kind(),
+            e.raw_os_error().unwrap_or(0)
+        )));
+        DRIVER
+    })
+}
+fn remove_local(tx: &Sender<Event>) -> Result<()> {
     let dir = pc_dir().map_err(|_| LOCAL)?;
     autostart::manifest("disable").map_err(|_| LOCAL)?;
-    pc_setup(true).map_err(|_| DRIVER)?;
+    pc_driver(true, tx)?;
     for n in ["peer.bin", "framecurl-auto.vrmanifest", "auto.enabled"] {
         let file = dir.join(n);
         if file.exists() {
@@ -303,9 +528,12 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         login.pw = saved.ok_or("请输入头显 SSH 密码。")?.password;
     }
     step(tx, "正在连接头显并校验指纹…");
-    let connection = Connection::login(ip, pin, &login.pw).await?;
-    step(tx, "正在检查头显版本和安装状态…");
-    let before = connection.manage("query", false).await?;
+    let connection = Connection::login(ip, pin, &login.pw, tx).await?;
+    let installing = matches!(action, "install" | "frame_install");
+    step(tx, "正在检查头显安装和串流状态…");
+    let before = connection
+        .manage(if installing { "inspect" } else { "query" }, false)
+        .await?;
     #[cfg(test)]
     if action == "query" {
         let reply=connection.request("python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'".into(),PAYLOAD).await?;
@@ -322,7 +550,9 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     }
     drop(login);
     if action == "query" {
-        return Ok(if before["version"] == "none" {
+        return Ok(if before["repair"] == true {
+            "发现旧版或残留文件，请点击一键安装以清理并重装。"
+        } else if before["version"] == "none" {
             "头显未安装，可直接点击一键安装。"
         } else if before["disabled"] == true {
             "头显驱动已禁用。"
@@ -333,11 +563,30 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         });
     }
     let both = matches!(action, "install" | "disable" | "enable" | "uninstall");
+    let skip_head = installing && before["current"] == true;
+    if skip_head && !both {
+        return Ok("头显已是当前版本，已跳过安装。");
+    }
     let mut pc_live = false;
+    let mut skip_pc = false;
     if both {
         step(tx, "正在检查电脑 SteamVR…");
         pc_live = pc_config::running().map_err(|_| PC)?;
-        if matches!(action, "install" | "enable") {
+        let registered = autostart::manifest_status("check").map_err(|_| PC)?;
+        let _ = tx.send(Event::Detail(format!(
+            "PC · SteamVR running={pc_live}  auto={registered}"
+        )));
+        skip_pc =
+            installing && registered && before["paired"] == true && pc_current(ip).unwrap_or(false);
+        if installing {
+            let _ = tx.send(Event::Detail(format!(
+                "PC · driver + sync + pairing current={skip_pc}"
+            )));
+        }
+        if skip_head && skip_pc {
+            return Ok("电脑和头显均为当前版本，已跳过安装，无需重启。");
+        }
+        if !skip_pc && matches!(action, "install" | "enable") {
             step(
                 tx,
                 if pc_live {
@@ -347,7 +596,6 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
                 },
             );
         }
-        autostart::manifest("check").map_err(|_| PC)?;
     }
     let op = match action {
         "frame_install" => "install",
@@ -366,25 +614,42 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     if matches!(action, "uninstall" | "frame_remove") {
         approved = true;
     }
-    step(
-        tx,
-        match op {
-            "disable" => "正在禁用头显调校…",
-            "uninstall" => "正在卸载头显驱动并重启头显 SteamVR…",
-            _ => "正在按需安装并验证头显，必要时会自动重启头显 SteamVR…",
-        },
-    );
-    let result = connection.manage(op, approved).await?;
-    report(tx, &result);
-    if result["unchanged"] == true {
-        step(tx, "头显版本一致，跳过重复安装。")
+    let mut retained = false;
+    if skip_head {
+        step(tx, "头显已是当前版本，已跳过安装。");
+    } else {
+        step(
+            tx,
+            match op {
+                "disable" => "正在禁用头显调校…",
+                "uninstall" => "正在卸载头显驱动并重启头显 SteamVR…",
+                "install" if before["present"] == true => {
+                    "发现已有插件，正在清理旧驱动和面板并重新安装…"
+                }
+                "install" => "正在安装头显驱动，完成后将自动重启头显 SteamVR…",
+                _ => "正在启用头显驱动…",
+            },
+        );
+        let result = connection.manage(op, approved).await?;
+        retained = result["kept"] == true;
+        report(tx, &result);
+        if result["unchanged"] == true {
+            step(tx, "头显驱动已启用。")
+        }
+        if result["restarted"] == true {
+            step(tx, "头显 SteamVR 已重启并通过验证。")
+        }
     }
-    if result["restarted"] == true {
-        step(tx, "头显 SteamVR 已重启并通过验证。")
+    if skip_pc {
+        return Ok("头显已更新，电脑驱动与配对无需更改。");
     }
     if !both {
         return Ok(if op == "uninstall" {
-            "已卸载头显驱动，保留校准。"
+            if retained {
+                "已卸载头显驱动，保留校准。"
+            } else {
+                "头显清理完成。"
+            }
         } else {
             "头显安装完成。"
         });
@@ -403,9 +668,13 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
                     .await
                     .map_err(|_| PAIR)?;
             }
-            remove_local()?;
+            remove_local(tx)?;
             credentials::forget(&name).map_err(|_| VAULT)?;
-            Ok(if pc_live {
+            Ok(if !retained && pc_live {
+                "双端清理完成。重启电脑 SteamVR 生效。"
+            } else if !retained {
+                "双端清理完成。"
+            } else if pc_live {
                 "双端驱动和本机配对已移除，校准已保留。重启电脑 SteamVR 生效。"
             } else {
                 "双端驱动和本机配对已移除，校准已保留。"
@@ -414,14 +683,22 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         "install" | "enable" => {
             step(tx, "正在安装电脑驱动并配对…");
             pc_live |= pc_config::running().map_err(|_| PC)?;
-            pc_setup(false).map_err(|_| DRIVER)?;
+            pc_driver(false, tx)?;
             let script = autostart::setup_script(false).map_err(|_| PAIR)?;
             let reply = connection
                 .request("python3 -".into(), script.as_bytes())
                 .await
                 .map_err(|_| PAIR)?;
             step(tx, "正在注册后台自动同步…");
-            autostart::accept(ip, &reply).map_err(|_| PAIR)?;
+            autostart::accept(ip, &reply).map_err(|e| {
+                let _ = tx.send(Event::Detail(format!(
+                    "PC · autosync [{:?}, OS={}]",
+                    e.kind(),
+                    e.raw_os_error().unwrap_or(0)
+                )));
+                PAIR
+            })?;
+            let _ = tx.send(Event::Detail("PC · autosync registered [ok]".into()));
             Ok(installed_message(
                 pc_live || pc_config::running().unwrap_or(true),
             ))
@@ -440,6 +717,48 @@ pub fn installed_message(live: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn logs_ignore_untrusted_output_and_handle_split_lines() {
+        let mut log = TraceReader::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        log.feed(b"password=hidden\nFFT1 added 0 9 ok\nFFT1 adddriver ", &tx);
+        log.feed(
+            b"2 14 permission\nFFT1 ssh 0 2 secret\nFFT1 ssh 0 3 ok 10.0.0.1\n",
+            &tx,
+        );
+        let lines: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| {
+                if let Event::Detail(v) = e {
+                    Some(v)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("vrpathreg adddriver") && lines[0].contains("rc=2"));
+    }
+    #[test]
+    fn matching_pc_requires_registration_and_exact_files() {
+        let root = std::env::temp_dir().join(format!("frame-pc-check-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let driver = root.join("framecurl_link");
+        let dll = driver.join("bin/win64/driver_framecurl_link.dll");
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        fs::write(&dll, super::super::DRIVER).unwrap();
+        fs::write(driver.join("driver.vrdrivermanifest"), MANIFEST).unwrap();
+        fs::write(root.join("auto.enabled"), "1").unwrap();
+        let exe = root.join("FrameCurlAuto.exe");
+        fs::write(&exe, include_bytes!(env!("FRAME_AUTO"))).unwrap();
+        fs::write(root.join("framecurl-auto.vrmanifest"),serde_json::json!({"applications":[{"app_key":"frame.finger.tuning.autosync","binary_path_windows":exe}]}).to_string()).unwrap();
+        let reg = serde_json::json!({"external_drivers":[driver]});
+        assert!(pc_files_current(&root, &reg));
+        assert!(!pc_files_current(&root, &serde_json::json!({})));
+        fs::write(&dll, b"old").unwrap();
+        assert!(!pc_files_current(&root, &reg));
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn restart_notice_only_for_active_session() {
         assert_eq!(installed_message(true), RESTART);
@@ -463,7 +782,7 @@ mod tests {
     }
     #[test]
     fn valid_versions() {
-        for s in ["0.5.3", "unknown", "none"] {
+        for s in [env!("CARGO_PKG_VERSION"), "0.5.3", "unknown", "none"] {
             assert_eq!(valid_version(&serde_json::json!({"version":s})), Some(s));
         }
     }

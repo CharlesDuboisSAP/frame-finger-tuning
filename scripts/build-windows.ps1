@@ -8,7 +8,7 @@ if (-not $HeadsetPackage) {
 }
 $package = (Resolve-Path -LiteralPath $HeadsetPackage).Path
 if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw 'Missing headset archive.' }
-$keys = @('CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','FRAME_BUNDLE','FRAME_SHA','FRAME_PC_DRIVER','FRAME_AUTO')
+$keys = @('CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','FRAME_BUNDLE','FRAME_SHA','FRAME_RELEASE','FRAME_PC_DRIVER','FRAME_AUTO')
 $saved = @{}
 foreach ($key in $keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
 function Confirm-FrameBuildStep([string]$Name) {
@@ -21,6 +21,14 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=builder" + [char]31 + "--remap-path-prefix=$root=Source"
     $env:FRAME_BUNDLE = $package
     $env:FRAME_SHA = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+    # The headset selects a generation by the hash of the sorted ASCII payload manifest.
+    $payload = tar.exe -xOf $package payload.json
+    Confirm-FrameBuildStep 'Read headset release manifest'
+    if (-not $payload -or $payload -is [array]) { throw 'Invalid headset release manifest' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $env:FRAME_RELEASE = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($payload))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
     $env:FRAME_PC_DRIVER = Join-Path $dist 'driver_framecurl_link.dll'
     $env:FRAME_AUTO = Join-Path $env:CARGO_TARGET_DIR 'release/FrameCurlAuto.exe'
     rustc --edition 2021 --crate-type cdylib -C opt-level=2 -C panic=abort -C strip=symbols src/curl/pc.rs -o "$env:FRAME_PC_DRIVER"

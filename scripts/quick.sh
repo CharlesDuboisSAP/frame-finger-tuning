@@ -19,29 +19,12 @@ rollback)
     python3 curl-upgrade.py rollback
   elif test -f "$state/curl-fresh-install"; then
     echo "首次安装没有旧版。退出指尖调校后执行卸载，保留校准。"
-    python3 stage-frame-release.py uninstall
-    printf '0\n' > "$state/curl-mode.txt"
-    rm -f "$state/curl-fresh-install" "$root/curl-backup.json"
+    python3 -B manage-head.py local-remove
   else echo "未找到本工具的备份，操作已取消。";exit 1;fi;;
 install)
-  echo '正在核对 SteamVR 版本和左右手参考姿态…'
-  python3 compatibility.py
+  echo '正在准备左右手参考姿态并清理旧驱动…'
   systemctl --user is-active --quiet steamvr.service || { echo '请先启动 SteamVR。';exit 1; }
-  tmp=$(mktemp -d)
-  trap 'rm -f "$tmp/reference.bin"; rmdir "$tmp"' EXIT
-  if test -f "$state/reference.bin" && [ "$(wc -c < "$state/reference.bin")" = 3968 ]; then
-    cp "$state/reference.bin" "$tmp/reference.bin"
-  else
-    python3 reference.py "$tmp/reference.bin" || { echo '请唤醒两只手柄并收起仪表板后重试。';exit 1; }
-  fi
-  if test -f "$root/selection.json"; then
-    python3 curl-upgrade.py install . "$tmp/reference.bin"
-  else
-    sh ./install.sh --dashboard --driver --experimental
-    install -m 600 -D "$tmp/reference.bin" "$state/reference.bin"
-    printf '13\n' > "$state/curl-mode.txt"
-    touch "$state/curl-fresh-install"
-  fi;;
+  python3 -B manage-head.py local-install || { code=$?; [ "$code" = 10 ] && exit 0; exit "$code"; };;
 *) echo 'install | off | status | rollback';exit 2;;
 esac
 echo '已写入。下次启动头显 SteamVR 时生效。'

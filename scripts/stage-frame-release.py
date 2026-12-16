@@ -10,10 +10,39 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
+import time
 
 FILES = ('frame-finger-settings-beta', 'driver_frame_finger_standalone.so', 'frame-release-dashboard',
          'LICENSE', 'OPENVR-LICENSE', 'frame-finger-beta-agent.py',
          'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py')
+
+
+def run_command(args, **kwargs):
+    tool = Path(args[0]).name
+    step = {'vrpathreg': str(args[1]), 'frame-release-dashboard': 'dashboard-' + str(args[1]),
+            'desktop-file-validate': 'desktop'}[tool]
+    if step == 'finddriver':
+        step = 'find-audit' if args[2] == 'frame_scalar_audit' else 'find-driver'
+    started = time.monotonic()
+    code, reason = 1, 'failed'
+    try:
+        result = subprocess.run(args, **kwargs)
+        code = result.returncode
+        reason = 'ok' if code == (1 if step.startswith('find-') else 0) else 'conflict'
+        return result
+    except subprocess.CalledProcessError as err:
+        code = err.returncode
+        raise
+    except subprocess.TimeoutExpired:
+        code, reason = 124, 'timeout'
+        raise
+    except OSError as err:
+        code, reason = err.errno or 1, 'os'
+        raise
+    finally:
+        if __name__ == '__main__':
+            print('FFT1', step, code, int((time.monotonic()-started)*1000), reason, file=sys.stderr, flush=True)
 
 
 def digest(path):
@@ -28,6 +57,7 @@ def activate(root, selection):
             json.dump(selection, file)
             file.flush()
             os.fsync(file.fileno())
+            file.close()
             os.replace(temporary, root / 'selection.json')
         finally:
             temporary.unlink(missing_ok=True)
@@ -56,7 +86,8 @@ def install_desktop(path, launcher):
                          f'Name=Frame Finger Tuning\nName[zh_CN]=Frame 指尖调校\nExec="{executable}"\n'
                          'Terminal=false\nCategories=Utility;\n')
             output.flush()
-            subprocess.run(['desktop-file-validate', temporary], check=True, timeout=10)
+            output.close()
+            run_command(['desktop-file-validate', temporary], check=True, timeout=10)
             temporary.chmod(0o644)
             os.replace(temporary, path)
         finally:
@@ -66,7 +97,7 @@ def install_desktop(path, launcher):
 def dashboard(root, release, action):
     helper = root / 'releases' / release / 'frame-release-dashboard'
     manifest = root / 'dashboard.vrmanifest'
-    subprocess.run([str(helper), action, str(manifest)], check=True, timeout=15,
+    run_command([str(helper), action, str(manifest)], check=True, timeout=15,
                    env=dict(os.environ, LD_LIBRARY_PATH='/opt/steamvr/bin/linuxarm64'))
 
 
@@ -101,7 +132,7 @@ def driver_command(root, action, release=None, experimental=False):
             return
         if json.loads(descriptor.read_text()) != expected:
             raise RuntimeError('Unrecognized release driver package')
-        subprocess.run([tool, 'removedriver', package], check=True, timeout=15)
+        run_command([tool, 'removedriver', package], check=True, timeout=15)
         library.unlink(missing_ok=True)
         descriptor.unlink()
         for directory in (library.parent, library.parent.parent, package):
@@ -110,30 +141,14 @@ def driver_command(root, action, release=None, experimental=False):
         return
     source = root / 'releases' / release / 'driver_frame_finger_standalone.so'
     binary = source.read_bytes()
-    pairs = (
-        ('cb97844fb2f315637bf3ef3ae9620052c4f3a1e8d537a4933b5010ce11be5b72',
-         '44e19eeb547a3663c8db3b77b5743cca6596c4fa5e03d6348e83320b686d1e83'),
-        ('430c259a8e47ef94824462d98dd0d5bc78d0d1b0ed2f0e2c50e9562982fe06ad',
-         'e54b20b9aba50b63b80a37e6b7d7b61454808dedd3f967d8c81f0c9460d18b7b'),
-    )
-    matched = [pair for pair in pairs if all(value.encode() in binary for value in pair)]
-    if len(matched) != 1:
-        raise RuntimeError('Unknown driver runtime profile')
-    hashes = dict(zip(('bin/linuxarm64/vrserver', 'drivers/cv/bin/linuxarm64/driver_cv.so'), matched[0]))
-    mismatches = [relative for relative, expected_hash in hashes.items()
-                  if digest(runtime / relative) != expected_hash]
-    if mismatches:
-        ui = source.with_name('frame-finger-settings-beta')
-        if (not experimental or b'FrameCompat: experimental-observation-v1' not in binary
-                or b'observe-activate.txt' not in ui.read_bytes()):
-            raise RuntimeError(f'Unsupported SteamVR: {mismatches[0]}; no driver registered')
-        print('Experimental build installed for structural checks only; observation requires VR consent')
+    # Runtime interface validation belongs to the loaded driver. Installation
+    # only checks the supplied release, registration paths and conflicts.
     if package.exists():
         raise RuntimeError('Driver already staged; uninstall before replacing the driver')
-    conflict = subprocess.run([tool, 'finddriver', 'frame_scalar_audit'], capture_output=True, timeout=15)
+    conflict = run_command([tool, 'finddriver', 'frame_scalar_audit'], capture_output=True, timeout=15)
     if conflict.returncode != 1:
         raise RuntimeError('Legacy driver present or registry unavailable; no driver registered')
-    conflict = subprocess.run([tool, 'finddriver', 'frame_finger_correction'], capture_output=True, timeout=15)
+    conflict = run_command([tool, 'finddriver', 'frame_finger_correction'], capture_output=True, timeout=15)
     if conflict.returncode != 1:
         raise RuntimeError('Release driver already registered or registry unavailable')
     if b'/.local/share/frame-finger-release/state/' not in binary:
@@ -142,7 +157,7 @@ def driver_command(root, action, release=None, experimental=False):
     try:
         os.link(source, library)
         descriptor.write_text(json.dumps(expected))
-        subprocess.run([tool, 'adddriver', package], check=True, timeout=15)
+        run_command([tool, 'adddriver', package], check=True, timeout=15)
     except Exception:
         if descriptor.exists():
             driver_command(root, 'unregister')
@@ -159,7 +174,7 @@ def main():
     parser.add_argument('--purge', action='store_true', help='Also remove release settings, logs and metadata')
     parser.add_argument('--dashboard', action='store_true', help='Register the release dashboard in running SteamVR')
     parser.add_argument('--driver', action='store_true', help='Register the verified release driver')
-    parser.add_argument('--experimental', action='store_true', help='Allow installation of the experimental build; does not start observation')
+    parser.add_argument('--experimental', action='store_true', help='Accepted for older callers; does not start observation')
     args = parser.parse_args()
     if args.experimental and (args.action != 'stage' or not args.driver):
         parser.error('--experimental requires stage --driver')

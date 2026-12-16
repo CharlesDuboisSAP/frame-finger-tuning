@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "frame-finger-auto"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "eframe",
  "libloading",

@@ -5,43 +5,102 @@ from pathlib import Path
 import sys, os, json, hashlib, tempfile, subprocess, importlib.util, io, types, unittest
 from unittest.mock import patch
 
-spec=importlib.util.spec_from_file_location('manage',Path(__file__).with_name('manage-head.py'))
-m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+def module(name,path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+# Windows builds can exercise staging and migration with a stubbed POSIX lock.
+if sys.platform=='win32':
+    sys.modules.setdefault('fcntl',types.SimpleNamespace(LOCK_NB=1,LOCK_EX=2,flock=lambda *args:None))
+m=module('manage',Path(__file__).with_name('manage-head.py'))
 package=Path(sys.argv.pop(1)).read_bytes();checksum=hashlib.sha256(package).hexdigest()
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
-        self.home=Path(temp.name);root=self.home/'.local/share/frame-finger-release';state=root/'state/settings-ui';driver=root/'frame_finger_correction'
+        self.home=Path(temp.name).resolve();root=self.home/'.local/share/frame-finger-release';state=root/'state/settings-ui';driver=root/'frame_finger_correction'
         self.active=True;self.open=False;self.stream=False;self.restarts=0;self.installs=0;self.ref_error=False
-        patches=dict(HOME=self.home,ROOT=root,STATE=state,DRIVER=driver,LIB=driver/'bin/linuxarm64/driver_frame_finger_correction.so',DISABLED=state/'pc-disabled.json',supported=lambda:None,active=lambda:self.active,streaming=lambda:self.stream,loaded=lambda f:self.open,panels=lambda:[],registrations=lambda: int(m.LIB.is_file()),call=self.command)
+        self.registry=self.home/'.config/openvr/openvrpaths.vrpath'
+        self.registry.parent.mkdir(parents=True)
+        self.registry.write_text(json.dumps({'external_drivers':None}))
+        self.fail_install=False
+        self.events=[]
+        patches=dict(HOME=self.home,ROOT=root,STATE=state,DRIVER=driver,LIB=driver/'bin/linuxarm64/driver_frame_finger_correction.so',DISABLED=state/'pc-disabled.json',supported=lambda:None,active=lambda:self.active,streaming=lambda:self.stream,loaded=lambda f:self.open,panels=lambda:[],call=self.command)
         for k,v in patches.items():
             obj=patch.object(m,k,v);obj.start();self.addCleanup(obj.stop)
         for obj in [patch.object(m.sp,'run',side_effect=self.helper),patch.object(m.time,'sleep',return_value=None)]:obj.start();self.addCleanup(obj.stop)
+    def drivers(self):
+        return json.loads(self.registry.read_text())['external_drivers'] or []
+    def register(self,drivers):
+        self.registry.write_text(json.dumps({'external_drivers':drivers}))
     def helper(self,args,**kwargs):
-        self.assertEqual(args[1],'enable');self.assertEqual(args[2],m.ROOT/'dashboard.vrmanifest')
-        return subprocess.CompletedProcess(args,0)
+        code=0
+        name=Path(args[0]).name
+        if name=='vrpathreg':
+            drivers=self.drivers()
+            if args[1]=='finddriver':
+                code=0 if any(Path(p).name==args[2] for p in drivers) else 1
+            elif args[1]=='removedriver':
+                self.assertEqual(Path(args[2]),m.DRIVER)
+                drivers.remove(str(m.DRIVER))
+                self.register(drivers)
+            elif args[1]=='adddriver':
+                self.assertTrue(m.LIB.is_file())
+                self.register(drivers+[str(args[2])])
+            else:raise AssertionError(args)
+            self.events.append(args[1])
+        elif name=='frame-release-dashboard':
+            self.assertEqual(Path(args[2]),m.ROOT/'dashboard.vrmanifest')
+            self.events.append(args[1])
+        elif name!='desktop-file-validate':raise AssertionError(args)
+        return subprocess.CompletedProcess(args,code)
+    def stage(self,path,argv):
+        stage=module('stage',path)
+        with patch.object(sys,'argv',[str(path),*argv]),patch.object(Path,'home',return_value=self.home), \
+             patch.object(os,'getuid',return_value=1000,create=True),patch.object(stage.platform,'system',return_value='Linux'), \
+             patch.object(stage.platform,'machine',return_value='aarch64'),patch('builtins.print'):
+            stage.main()
     def command(self,*args,**kwargs):
         if args[0]=='sh':
             self.installs+=1
-            if self.ref_error:return subprocess.CompletedProcess(args,1,stderr=b'reference data missing')
-            folder=Path(args[1]).parent;body=(folder/'payload.json').read_bytes();rid=hashlib.sha256(body).hexdigest();dest=m.ROOT/'releases'/rid;dest.mkdir(parents=True,exist_ok=True)
-            for name in [*json.loads(body),'payload.json']:(dest/name).write_bytes((folder/name).read_bytes())
-            m.STATE.mkdir(parents=True,exist_ok=True);m.LIB.parent.mkdir(parents=True,exist_ok=True)
-            m.LIB.write_bytes((dest/'driver_frame_finger_standalone.so').read_bytes());(m.ROOT/'selection.json').write_text(json.dumps({'current':rid}));(m.ROOT/'dashboard.vrmanifest').touch();(m.STATE/'curl-mode.txt').write_text('13');(m.STATE/'reference.bin').write_bytes(bytes(3968));self.open=False
+            self.assertEqual(Path(args[1]).name,'install.sh')
+            self.assertFalse(m.DRIVER.exists())
+            self.assertFalse(m.registrations())
+            self.assertFalse((m.ROOT/'selection.json').exists())
+            self.assertFalse(m.desktop().exists())
+            self.stage(Path(args[1]).with_name('stage-frame-release.py'),['stage',*args[2:]])
+            self.open=False
+            if self.fail_install:return subprocess.CompletedProcess(args,1)
+        elif args[0]=='python3' and Path(args[1]).name=='reference.py':
+            if self.ref_error:return subprocess.CompletedProcess(args,1)
+            Path(args[2]).write_bytes(bytes(3968))
         elif args[0]=='python3':
-            self.assertEqual(args[2],'uninstall');m.LIB.unlink();(m.ROOT/'selection.json').unlink();m.LIB.parent.rmdir();m.LIB.parent.parent.rmdir();m.DRIVER.rmdir();self.open=False
+            self.assertEqual(args[2],'uninstall')
+            self.stage(Path(args[1]),['uninstall'])
+            self.open=False
+        elif Path(args[0]).name=='vrpathreg':return self.helper(args)
         elif args[:3]==('systemctl','--user','restart'):
-            self.restarts+=1;self.open=m.LIB.is_file();(m.STATE/'curl-status.txt').write_text('linked=true');(m.STATE/'ui-heartbeat.txt').touch()
+            self.restarts+=1;self.open=m.LIB.is_file()
+            if not self.open:return subprocess.CompletedProcess(args,0)
+            (m.STATE/'curl-status.txt').write_text('linked=true');(m.STATE/'ui-heartbeat.txt').touch()
             for n in ['curl-status.txt','ui-heartbeat.txt']:os.utime(m.STATE/n,(m.time.time()+.1,m.time.time()+.1))
         elif args[:3]==('systemctl','--user','start'):self.active=True
         else:raise AssertionError(args)
         return subprocess.CompletedProcess(args,0)
     def run_action(self,op,approved=False,h=checksum):
-        with patch.object(sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(package))):return m.manage(op,approved,h)
+        body=package
+        if op=='inspect':
+            import tarfile
+            with tarfile.open(fileobj=io.BytesIO(package)) as tar:
+                rid=hashlib.sha256(tar.extractfile('payload.json').read()).hexdigest()
+            body=json.dumps(dict(release=rid)).encode()
+        with patch.object(sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(body))):return m.manage(op,approved,h)
     def test_lifecycle(self):
         self.assertEqual(self.run_action('query')['version'],'none');self.active=False
         self.assertEqual(self.run_action('install')['version'],m.VERSION);self.assertTrue(self.active)
         (m.STATE/'preferences.txt').write_text('test-data')
+        self.assertTrue(self.run_action('inspect')['current'])
         self.assertTrue(self.run_action('install')['unchanged']);self.assertEqual((self.installs,self.restarts),(1,1))
         self.run_action('disable');self.run_action('disable');self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'0')
         self.run_action('enable');self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13');self.assertFalse(m.DISABLED.exists())
@@ -58,9 +117,173 @@ class Lifecycle(unittest.TestCase):
         self.ref_error=True
         with self.assertRaisesRegex(m.Problem,'reference'):self.run_action('install')
         self.assertEqual(self.restarts,0);self.ref_error=False;self.run_action('install');m.LIB.write_bytes(b'invalid')
-        with self.assertRaisesRegex(m.Problem,'incomplete'):self.run_action('query')
-    def test_downgrade(self):
+        self.assertTrue(self.run_action('query')['repair'])
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.assertTrue(self.run_action('inspect')['present'])
+        self.assertEqual(self.run_action('install')['version'],m.VERSION)
+    def test_legacy_shared_layout(self):
+        for app in ('Frame Finger Correction','Frame Finger Tuning'):
+            with self.subTest(app=app):
+                self.legacy(app)
+                self.assertTrue(self.run_action('inspect')['present'])
+                self.assertTrue(self.run_action('query')['repair'])
+                self.events.clear()
+                self.assertEqual(self.run_action('install')['version'],m.VERSION)
+                self.assertEqual(self.events[:3],['unregister','removedriver','removedriver'])
+                self.assertEqual(self.drivers(),['/unrelated',str(m.DRIVER)])
+                self.assertFalse((m.STATE/'old.log').exists())
+                self.assertFalse((m.STATE/'preferences.txt').exists())
+                self.assertFalse((m.ROOT/'releases'/('a'*64)).exists())
+                self.assertTrue((m.ROOT/'keep.txt').is_file())
+                self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13')
+                self.run_action('uninstall')
+    def legacy(self,app):
+        old=m.ROOT/'releases'/('a'*64)
+        old.mkdir(parents=True)
+        (old/'payload.json').write_text('{bad')
+        (m.ROOT/'selection.json').write_text('truncated')
+        (m.ROOT/'keep.txt').write_text('unrelated')
+        (m.ROOT/'dashboard.vrmanifest').write_text('{}')
+        m.desktop().parent.mkdir(parents=True,exist_ok=True)
+        m.desktop().write_text('# Frame Finger Correction release launcher\nName='+app)
+        m.LIB.parent.mkdir(parents=True)
+        m.LIB.write_bytes(b'old')
+        m.STATE.mkdir(parents=True,exist_ok=True)
+        (m.STATE/'curl-mode.txt').unlink(missing_ok=True)
+        (m.STATE/'preferences.txt').write_text('legacy')
+        (m.STATE/'old.log').touch()
+        self.register(['/unrelated',str(m.DRIVER),str(m.DRIVER)])
+    def test_mixed_legacy_folders_never_import_stale_curl_files(self):
+        for app in ('Frame Finger Correction','Frame Finger Tuning'):
+            with self.subTest(app=app):
+                self.legacy(app)
+                for n in m.CALIBRATION:(m.STATE/n).write_text('old')
+                (m.STATE/'reference.bin').write_bytes(b'x'*3968)
+                (m.STATE/'curl-mode.txt').write_text('5')
+                self.run_action('install')
+                self.assertFalse(any((m.STATE/n).exists() for n in m.CALIBRATION))
+                self.assertEqual((m.STATE/'reference.bin').read_bytes(),bytes(3968))
+                self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13')
+                self.run_action('uninstall')
+    def test_direct_legacy_removal(self):
+        for app in ('Frame Finger Correction','Frame Finger Tuning'):
+            with self.subTest(app=app):
+                self.legacy(app)
+                (m.STATE/'thumb-calibration.txt').write_text('leftover')
+                self.assertFalse(self.run_action('uninstall')['kept'])
+                self.assertFalse(m.STATE.exists())
+                self.assertFalse(m.DRIVER.exists())
+                self.assertFalse(m.desktop().exists())
+                self.assertEqual(self.drivers(),['/unrelated'])
+                self.assertTrue((m.ROOT/'keep.txt').exists())
+    def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        with patch.object(m,'VERSION','0.0.1'),self.assertRaisesRegex(m.Problem,'newer'):self.run_action('install')
-        self.assertEqual(self.restarts,1)
+        for n in m.CALIBRATION:(m.STATE/n).write_text('saved-'+n)
+        (m.STATE/'curl-mode.txt').write_text('5')
+        expected=m.calibration_hashes()
+        # Simulate a 0.5.3 selection with a missing release folder.
+        (m.ROOT/'selection.json').write_text(json.dumps(dict(current=next(k for k,v in m.LEGACY.items() if v=='0.5.3'))))
+        self.run_action('install')
+        self.assertEqual(m.calibration_hashes(),expected)
+        self.assertTrue(self.run_action('uninstall')['kept'])
+        self.assertEqual(m.calibration_hashes(),expected)
+        self.run_action('install')
+        self.assertEqual(m.calibration_hashes(),expected)
+    def test_changed_after_uninstall_expires_receipt(self):
+        self.run_action('install')
+        (m.STATE/'preferences.txt').write_text('mine')
+        self.run_action('uninstall')
+        (m.STATE/'preferences.txt').write_text('foreign')
+        self.run_action('install')
+        self.assertFalse((m.STATE/'preferences.txt').exists())
+    def test_selected_upstream_overrides_old_project_files(self):
+        self.run_action('install')
+        (m.STATE/'preferences.txt').write_text('mixed')
+        rid='a'*64
+        old=m.ROOT/'releases'/rid
+        old.mkdir()
+        (old/'launch-frame-release.py').write_text('# upstream')
+        (m.ROOT/'selection.json').write_text(json.dumps(dict(current=rid)))
+        self.run_action('install')
+        self.assertFalse((m.STATE/'preferences.txt').exists())
+    def test_orphan_registration(self):
+        self.register(['/unrelated',str(m.DRIVER)])
+        self.assertTrue(self.run_action('inspect')['present'])
+        self.assertEqual(self.run_action('install')['version'],m.VERSION)
+        self.assertEqual(self.drivers(),['/unrelated',str(m.DRIVER)])
+    def test_no_version_precheck(self):
+        self.run_action('install')
+        (m.ROOT/'selection.json').unlink()
+        with patch.object(m,'check_release',side_effect=AssertionError):
+            self.assertTrue(self.run_action('inspect')['present'])
+        with patch.object(m,'VERSION','0.0.1'):
+            self.assertTrue(self.run_action('install')['restarted'])
+    def test_failed_replacement_restores_old_files(self):
+        self.legacy('Frame Finger Correction')
+        self.fail_install=True
+        with self.assertRaisesRegex(m.Problem,'install'):self.run_action('install')
+        self.assertEqual(m.LIB.read_bytes(),b'old')
+        self.assertEqual((m.ROOT/'selection.json').read_text(),'truncated')
+        self.assertEqual((m.STATE/'preferences.txt').read_text(),'legacy')
+        self.assertEqual(self.drivers(),['/unrelated',str(m.DRIVER)])
+        self.assertEqual(self.restarts,0)
+    def test_preflight_preserves_legacy(self):
+        self.legacy('Frame Finger Tuning')
+        self.ref_error=True
+        with self.assertRaisesRegex(m.Problem,'reference'):self.run_action('install')
+        self.assertFalse(self.events)
+        self.assertEqual(m.LIB.read_bytes(),b'old')
+        self.assertEqual(m.registrations(),2)
+    def test_repair_preserves_calibration(self):
+        self.run_action('install')
+        (m.STATE/'thumb-calibration.txt').write_text('saved')
+        (m.STATE/'curl-mode.txt').write_text('5')
+        (m.STATE/'old.log').touch()
+        (m.ROOT/'dashboard-launch').unlink()
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.run_action('install')
+        self.assertEqual((m.STATE/'thumb-calibration.txt').read_text(),'saved')
+        self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'5')
+        self.assertFalse((m.STATE/'old.log').exists())
+        self.assertTrue(self.run_action('inspect')['current'])
+    def test_reboot_failure_does_not_skip_repair(self):
+        with patch.object(m,'restart_and_verify',side_effect=m.Problem('verify')):
+            with self.assertRaisesRegex(m.Problem,'verify'):self.run_action('install')
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.assertTrue(self.run_action('install')['restarted'])
+        self.assertTrue(self.run_action('inspect')['current'])
+    def test_pairing_service_and_scripts(self):
+        base=self.home/'.local/share/framecurl-auto'
+        unit=self.home/'.config/systemd/user/framecurl-auto.service'
+        unit.parent.mkdir(parents=True)
+        unit.write_text('# FrameCurlAuto v1')
+        (base/'pairs').mkdir(parents=True)
+        ident='b'*32
+        (base/'pairs'/ident).write_bytes(bytes(32))
+        for n in ('auto-host.py','send-hand.py','leaf.key','leaf.pem'):(base/n).touch()
+        (base/'port').write_text('12345')
+        meta=dict(id=ident,port=12345,host=m.digest(base/'auto-host.py'),sender=m.digest(base/'send-hand.py'))
+        with patch.object(m,'call',return_value=subprocess.CompletedProcess([],0)):
+            self.assertTrue(m.peer_ready(meta))
+            (base/'send-hand.py').write_text('updated')
+            self.assertFalse(m.peer_ready(meta))
+    def test_diagnostics_are_structured(self):
+        result=subprocess.CompletedProcess([],1,stderr=b'private text\nFFT1 adddriver 1 50 failed\nPermission denied: sensitive path')
+        with patch.object(m.sp,'run',return_value=result),patch.object(m,'trace') as emit:
+            m.execute('install',[],30)
+            self.assertEqual(emit.call_count,2)
+            self.assertEqual(emit.call_args_list[0].args,('adddriver','1','50','failed'))
+            self.assertEqual(emit.call_args.args[-1],'permission')
+            self.assertNotIn('sensitive',str(emit.call_args_list))
+    def test_foreign_files(self):
+        self.legacy('Frame Finger Correction')
+        m.desktop().write_text('private launcher')
+        with self.assertRaisesRegex(m.Problem,'path'):self.run_action('install')
+        self.assertEqual(m.desktop().read_text(),'private launcher')
+        self.assertFalse(self.events)
+    def test_malformed_registry(self):
+        self.registry.write_text('{broken')
+        with self.assertRaisesRegex(m.Problem,'registry'):self.run_action('install')
+        self.assertEqual(self.registry.read_text(),'{broken')
+        self.assertFalse(self.events)
 if __name__=='__main__':unittest.main(verbosity=2)

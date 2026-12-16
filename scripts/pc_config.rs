@@ -184,7 +184,7 @@ fn edit(
     }
     Ok((on, on))
 }
-pub fn offline(cmd: &str, root: &Path, path: &Path) -> io::Result<()> {
+pub fn offline(cmd: &str, root: &Path, path: &Path) -> io::Result<bool> {
     reg()?;
     let cfg = directory()?;
     let (registered, auto) = edit(&cfg, path, cmd, running)?;
@@ -200,7 +200,7 @@ pub fn offline(cmd: &str, root: &Path, path: &Path) -> io::Result<()> {
         _ => {}
     }
     println!("SteamVR registered={registered} auto={auto} offline=true");
-    Ok(())
+    Ok(registered && auto)
 }
 #[cfg(test)]
 mod tests {
