@@ -32,25 +32,36 @@ impl Drop for Vr {
 pub fn manifest(cmd: &str) -> io::Result<()> {
     manifest_status(cmd).map(|_| ())
 }
+// PC-only updates stage the receiver without starting a second instance.
+pub fn stage_files(root: &std::path::Path) -> io::Result<()> {
+    let exe = root.join("FrameCurlAuto.exe");
+    let path = root.join("framecurl-auto.vrmanifest");
+    fs::create_dir_all(&root)?;
+    if fs::read(&exe).ok().as_deref() != Some(BINARY) {
+        if exe.exists() {
+            fs::rename(&exe, root.join("FrameCurlAuto.previous"))?
+        }
+        if let Err(err) = fs::write(&exe, BINARY) {
+            let _ = fs::rename(root.join("FrameCurlAuto.previous"), &exe);
+            return Err(err);
+        }
+    }
+    let _ = fs::remove_file(root.join("FrameCurlAuto.previous"));
+    let m = serde_json::json!({"source":"builtin","applications":[{"app_key":KEY.to_str().unwrap(),"launch_type":"binary","binary_path_windows":exe,"is_dashboard_overlay":true,"strings":{"en_us":{"name":"Frame Finger Auto Sync"},"zh_cn":{"name":"Frame 指尖调校 · 自动同步"}}}]});
+    fs::write(&path, serde_json::to_vec_pretty(&m)?)?;
+    Ok(())
+}
 pub fn manifest_status(cmd: &str) -> io::Result<bool> {
     let root = pc_dir()?;
     let exe = root.join("FrameCurlAuto.exe");
     let path = root.join("framecurl-auto.vrmanifest");
-    if cmd == "enable" {
-        fs::create_dir_all(&root)?;
-        if fs::read(&exe).ok().as_deref() != Some(BINARY) {
-            if exe.exists() {
-                fs::rename(&exe, root.join("FrameCurlAuto.previous"))?
-            }
-            fs::write(&exe, BINARY)?;
-        }
-        let m = serde_json::json!({"source":"builtin","applications":[{"app_key":KEY.to_str().unwrap(),"launch_type":"binary","binary_path_windows":exe,"is_dashboard_overlay":true,"strings":{"en_us":{"name":"Frame Finger Auto Sync"},"zh_cn":{"name":"Frame 指尖调校 · 自动同步"}}}]});
-        fs::write(&path, serde_json::to_vec_pretty(&m)?)?;
+    if matches!(cmd, "enable" | "register") {
+        stage_files(&root)?;
     }
     // VRApplication_Background requires an existing vrserver. Offline setup
     // registers the exact same application for the next normal startup.
     if !pc_config::running()? {
-        return pc_config::offline(cmd, &root, &path);
+        return pc_config::offline(if cmd == "register" { "enable" } else { cmd }, &root, &path);
     }
     let libpath = reg()?.with_file_name("openvr_api.dll");
     let file = CString::new(path.to_string_lossy().as_bytes()).map_err(io::Error::other)?;
@@ -70,7 +81,11 @@ pub fn manifest_status(cmd: &str) -> io::Result<bool> {
         init(&mut e, 3);
         if e != 0 {
             if !pc_config::running()? {
-                return pc_config::offline(cmd, &root, &path);
+                return pc_config::offline(
+                    if cmd == "register" { "enable" } else { cmd },
+                    &root,
+                    &path,
+                );
             }
             return Err(fail("电脑 SteamVR 正在启动或退出，请稍后重试", e));
         }
@@ -105,7 +120,7 @@ pub fn manifest_status(cmd: &str) -> io::Result<bool> {
                 }
             }
         }
-        if cmd == "enable" {
+        if matches!(cmd, "enable" | "register") {
             if !(a.installed)(k) {
                 let code = (a.add)(file.as_ptr(), false);
                 if code != 0 {

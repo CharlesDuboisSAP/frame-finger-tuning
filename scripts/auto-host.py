@@ -71,8 +71,7 @@ def run():
     port=int((BASE/'port').read_text())
     while True:
         pid=session()
-        allowed=addresses() if pid else set()
-        if not allowed:
+        if not pid:
             time.sleep(1)
             continue
         with socket.socket() as listener:
@@ -84,7 +83,8 @@ def run():
                 try:raw,(ip,_)=listener.accept()
                 except socket.timeout:continue
                 with raw:
-                    if ip not in allowed:continue
+                    # A multi-link reconnect can change the PC address without changing the stream PID.
+                    if ip not in addresses():continue
                     raw.settimeout(1.5)
                     raw.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                     with contextlib.suppress(OSError,ValueError):

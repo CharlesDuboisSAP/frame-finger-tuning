@@ -6,6 +6,8 @@ extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
 extern "C" void framecurl_frame();
 extern "C" void framecurl_live(bool);
+extern "C" void framecurl_hands(unsigned);
+extern "C" int framecurl_model_role(const char*);
 extern "C" void framecurl_register(unsigned,unsigned long long,const char*);
 #endif
 #include <pwd.h>
@@ -171,14 +173,14 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             }
             char line[128]{};
             std::snprintf(line,sizeof(line),"FrameFingerLearn: row=%u samples=%u result=%s",
-                result->row,result->samples,result->applied?"applied":"insufficient_samples");
+                result->row,result->samples,result->applied?(savedThisPass?"applied":"save_failed"):"insufficient_samples");
             logger->Log(line);
             if(betaLearnRow==frame_beta::learnAllFingers){
                 betaLearnFinished|=1u<<result->row;
                 if(result->applied&&savedThisPass)betaLearnApplied|=1u<<result->row;
             }else if(betaLearnRow==static_cast<int>(result->row)){
                 writeBetaStatus("FRAME_LEARN_RESULT_2 "+std::to_string(time(nullptr))+" "+betaLearnId+" "+std::to_string(result->row)+" "+
-                    std::to_string(result->samples)+" "+(result->applied?(result->samples<3?"zero":"applied"):"insufficient")+"\n","settings-ui/learn-result.txt");
+                    std::to_string(result->samples)+" "+(result->applied?(savedThisPass?(result->samples<3?"zero":"applied"):"save_failed"):"insufficient")+"\n","settings-ui/learn-result.txt");
             }
         }
         if(betaLearnRow==frame_beta::learnAllFingers&&now>=betaLearnUntil&&
@@ -403,30 +405,39 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         entries[0].prop=vr::Prop_SerialNumber_String;entries[0].pvBuffer=serial;entries[0].unBufferSize=sizeof(serial);
         entries[1].prop=vr::Prop_ControllerType_String;entries[1].pvBuffer=type;entries[1].unBufferSize=sizeof(type);
         entries[2].prop=vr::Prop_ControllerRoleHint_Int32;entries[2].pvBuffer=&role;entries[2].unBufferSize=sizeof(role);
-        if(properties->ReadPropertyBatch(container,entries,3)!=vr::TrackedProp_Success)return {};
-        for(unsigned i=0;i<3;++i){
+        if(properties->ReadPropertyBatch(container,entries,2)!=vr::TrackedProp_Success)return {};
+        for(unsigned i=0;i<2;++i){
             auto& entry=entries[i];
             if(entry.eError!=vr::TrackedProp_Success||!entry.unRequiredBufferSize||entry.unRequiredBufferSize>entry.unBufferSize)return {};
-            if(i<2){
+            {
                 auto* text=static_cast<char*>(entry.pvBuffer);
                 if(entry.unTag!=vr::k_unStringPropertyTag||text[entry.unRequiredBufferSize-1]||
                    std::memchr(text,0,entry.unRequiredBufferSize)!=text+entry.unRequiredBufferSize-1)return {};
                 for(unsigned j=0;j+1<entry.unRequiredBufferSize;++j)if(text[j]<32||text[j]>126)return {};
-            }else if(entry.unTag!=vr::k_unInt32PropertyTag||entry.unRequiredBufferSize!=sizeof(role))return {};
+            }
         }
-        if(!serial[0]||std::strcmp(type,"frame_controller")||
-           (role!=vr::TrackedControllerRole_LeftHand&&role!=vr::TrackedControllerRole_RightHand))return {};
+        if(!serial[0]||std::strcmp(type,"frame_controller"))return {};
+        if(properties->ReadPropertyBatch(container,&entries[2],1)!=vr::TrackedProp_Success ||
+           entries[2].eError!=vr::TrackedProp_Success||entries[2].unTag!=vr::k_unInt32PropertyTag||
+           entries[2].unRequiredBufferSize!=sizeof(role))role=0;
+#ifdef FRAME_CURL
+        if(role==0){
+            char model[128]{};
+            vr::PropertyRead_t prop{};
+            prop.prop=vr::Prop_ModelNumber_String;prop.pvBuffer=model;prop.unBufferSize=sizeof(model);
+            if(properties->ReadPropertyBatch(container,&prop,1)==vr::TrackedProp_Success &&
+               prop.eError==vr::TrackedProp_Success && prop.unTag==vr::k_unStringPropertyTag &&
+               prop.unRequiredBufferSize && prop.unRequiredBufferSize<=sizeof(model) &&
+               model[prop.unRequiredBufferSize-1]==0)role=framecurl_model_role(model);
+        }
+#endif
+        if(role!=vr::TrackedControllerRole_LeftHand&&role!=vr::TrackedControllerRole_RightHand)return {};
         return {serial,role};
     }
 #ifdef FRAME_COMPAT_STRUCTURAL_AUDIT
-    // Unknown layout: read-only structural audit, at most once per second.
-    // Wait for controller readiness without a deadline; no hooks are installed.
-    // Structural errors reject immediately; attachment attempts remain bounded.
-    // It never sets `backend`, so none of the
-    // observer/correction paths below can run; it only logs a verdict.
+    // Check the live input route once per second until the controllers are ready.
     void* structuralInput=nullptr;
-    unsigned structuralAttempts=0;bool structuralDone=false,structuralHashed=false;
-    frame_runtime_facts::Hashes structuralHashes;
+    unsigned structuralAttempts=0;bool structuralDone=false;
     std::string structuralStatus;
     std::chrono::steady_clock::time_point structuralNext{};
 #ifdef FRAME_COMPAT_OBSERVATION_UI
@@ -493,24 +504,23 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         auto log=[this](const char* message){logger->Log(message);};
         if(!offProbe.active()){
             if(structuralStatus!="structurally_compatible none"||!start||start<experimentalRequestAfter)return;
-            const auto hashes=frame_runtime_facts::hashRuntime();
             frame_compat_check::Facts facts;
             frame_runtime_facts::readStructure(structuralInput,facts);
-            if(!frame_compat_check::sha256Text(hashes.cv)||!std::any_of(facts.maps.begin(),facts.maps.end(),[](const auto& mapping){
+            if(!std::any_of(facts.maps.begin(),facts.maps.end(),[](const auto& mapping){
                 return mapping.path==frame_runtime_facts::cvPath&&mapping.exec&&!mapping.write;
             })){
                 structuralStatus="rejected cv_mapping_unavailable";
                 return;
             }
-            facts.selfSha256=hashes.self;facts.serverSha256=hashes.server;facts.cvSha256=hashes.cv;
             frame_compat_check::Result vouched;
             if(auto reason=frame_compat_check::structuralCheck(facts,vouched);reason!=frame_compat_check::Reason::None){
                 structuralStatus=std::string("rejected ")+frame_compat_check::reasonName(reason);
                 return;
             }
             std::array<std::optional<frame_beta::Binding>,8> initialBindings{};
+            experimentalHandles={};experimentalOwners={};
             structuralCensus(facts,&experimentalHandles,&experimentalOwners,&initialBindings);
-            const auto verdict=frame_compat_check::classify(facts,frame_runtime_facts::shippedProfiles());
+            const auto verdict=frame_compat_check::classifyInputs(facts);
             if(verdict.verdict!=frame_compat_check::Verdict::StructurallyCompatible){
                 structuralStatus=std::string("rejected ")+frame_compat_check::reasonName(verdict.reason);
                 return;
@@ -549,15 +559,20 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
            reader.read(table+24,&entry,8)&&entry==reinterpret_cast<uintptr_t>(&frame_off_probe::update)&&
            reader.read(object+16,&backendNow,8)&&backendNow==experimentalBackend)
             structuralCensus(facts,&handles,&owners,&bindings);
-        if(!facts.censusStable||owners!=experimentalOwners||
-           std::any_of(facts.fingerCounts.begin(),facts.fingerCounts.end(),[](auto count){return count!=1;}))
-            handles={};
+        frame_compat_check::Result census;
+        bool validHands=frame_compat_check::liveCensus(facts,census)==frame_compat_check::Reason::None;
+        for(unsigned i=0;i<handles.size();++i)
+            if(handles[i]&&experimentalHandles[i]&&owners[i]!=experimentalOwners[i])validHands=false;
+        if(!validHands)handles={};
         bool restore=false,enabled=false,stopped=false;
         Reason reason=Reason::None;
         {
             std::lock_guard<std::mutex> guard(frame_off_probe::observationMutex);
             auto& trial=frame_off_probe::observation;
-            trial.check(fresh?ui.session:0,handles,frame_off_probe::observationMs());
+            if(trial.check(fresh?ui.session:0,handles,frame_off_probe::observationMs())){
+                experimentalHandles=handles;
+                experimentalOwners=owners;
+            }
             if(stop)trial.stop();
             else if(activate&&trial.verifiedAt()&&activate>=trial.verifiedAt())trial.activate(true,ui.session,handles,frame_off_probe::observationMs());
             restore=trial.state()==State::RestorePending;
@@ -567,6 +582,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
             if(!restore)structuralStatus=std::string(enabled?"active ":trial.state()==State::Verified?"verified ":"observing ")+std::to_string(trial.witnessed());
         }
         #ifdef FRAME_CURL
+        framecurl_hands(restore ? 0u : (handles[0]?1u:0u)|(handles[4]?2u:0u));
         framecurl_live(!restore&&enabled&&fresh);
 #endif
         if(restore){
@@ -612,13 +628,11 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
 #else
         if(structuralDone)return;
 #endif
-        if(!structuralHashed){structuralHashes=frame_runtime_facts::hashRuntime();structuralHashed=true;}
         frame_compat_check::Facts f;frame_runtime_facts::readStructure(structuralInput,f);
-        f.selfSha256=structuralHashes.self;f.serverSha256=structuralHashes.server;f.cvSha256=structuralHashes.cv;
         frame_compat_check::Result vouched;
         // Follow the backend pointer only after the checks that vouch for it.
         if(frame_compat_check::structuralCheck(f,vouched)==frame_compat_check::Reason::None)structuralCensus(f);
-        auto result=frame_compat_check::classify(f,frame_runtime_facts::shippedProfiles());
+        auto result=frame_compat_check::classifyInputs(f);
         if(structuralAttempts<std::numeric_limits<unsigned>::max())++structuralAttempts;
         using frame_compat_check::Reason;
         const bool waiting=result.reason==Reason::CensusMissing||result.reason==Reason::CensusUnstable||result.reason==Reason::FingerMissing;
@@ -633,7 +647,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         structuralStatus=std::string(frame_runtime_facts::verdictName(result.verdict))+" "+frame_compat_check::reasonName(result.reason);
         publish();
 #endif
-        if(logger)logger->Log((frame_runtime_facts::formatVerdict("unknown_build",result,f,structuralAttempts)+"; no hooks; correction OFF").c_str());
+        if(logger)logger->Log((frame_runtime_facts::formatVerdict("input_route",result,f,structuralAttempts)+"; no hooks; correction OFF").c_str());
     }
 #endif
 #ifdef FRAME_SCALAR_CANDIDATE_SHADOW
@@ -771,6 +785,10 @@ public:
         if(!input||error!=vr::VRInitError_None){
             emit("FrameScalarAudit: 005 unavailable; audit inactive");return vr::VRInitError_None;
         }
+#ifdef FRAME_COMPAT_OBSERVATION_UI
+        // The headset application always takes the controller-driven route.
+        emit("FrameCompat: experimental-observation-v1");
+#else
         // Do not cast the private 005 object to the public 004 C++ interface.
         // The runtime returned this live object to this provider. Read its vptr
         // and first four function pointers only; never call these functions.
@@ -804,10 +822,6 @@ public:
                           slot,static_cast<unsigned long>(rva),rva==expected[slot]);
             emit(text);if(rva!=expected[slot])match=false;
         }
-#ifdef FRAME_COMPAT_OBSERVATION_UI
-        if(match&&!frame_off_probe::knownExecutableFiles())match=false;
-        emit("FrameCompat: experimental-observation-v1");
-#endif
         // Matching offsets alone are not a runtime compatibility authorization.
         emit(match?"FrameScalarAudit: candidate layout matches; correction remains OFF":
                    "FrameScalarAudit: unknown layout/owner; audit inactive; correction OFF");
@@ -861,8 +875,9 @@ public:
                 }
             }
         }
+#endif
 #ifdef FRAME_COMPAT_STRUCTURAL_AUDIT
-        structuralInput=nullptr;structuralAttempts=0;structuralDone=false;structuralHashed=false;structuralNext={};structuralStatus.clear();
+        structuralInput=nullptr;structuralAttempts=0;structuralDone=false;structuralNext={};structuralStatus.clear();
         if(!backend&&log){
             error=vr::VRInitError_None;
             auto* props=static_cast<vr::IVRProperties*>(context->GetGenericInterface(vr::IVRProperties_Version,&error));
@@ -870,7 +885,7 @@ public:
                 error=vr::VRInitError_None;
                 auto* serverHost=static_cast<vr::IVRServerDriverHost*>(context->GetGenericInterface(vr::IVRServerDriverHost_Version,&error));
                 logger=log;properties=props;host=error==vr::VRInitError_None?serverHost:nullptr;structuralInput=input;
-                emit("FrameCompat: layout not known; read-only structural audit scheduled (waiting for controllers; no readiness deadline); no hooks; correction OFF");
+                emit("FrameCompat: checking input route and waiting for controllers");
             }
         }
 #endif
@@ -949,7 +964,9 @@ public:
 #endif
             pollRequest(now);
 #ifdef FRAME_SCALAR_OFF_VTABLE_PROBE
+#ifndef FRAME_COMPAT_OBSERVATION_UI
             pollOffRequest();
+#endif
             if(offProbe.active()){
                 offProbe.tick();
 #ifndef FRAME_SCALAR_STANDALONE_BETA

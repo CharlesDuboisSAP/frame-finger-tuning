@@ -2,19 +2,19 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v0.5.4 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.4/FrameFingerTuning-0.5.4.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Windows x64 版 v0.5.7 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Steam Frame 純正コントローラーの静電容量センサーを使い、両手の指を滑らかに曲げ伸ばしできるようにします。ヘッドセット内で 10 本の指を調整できます。単体で遊ぶ場合も、Steam Link 経由で手の骨格入力に対応した PCVR ゲームを遊ぶ場合も使用できます。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
-## 0.5.4 の変更点
+## 0.5.7 の変更点
 
-- 導入時に SteamVR やヘッドセット OS のバージョンを照合しません。起動後は実際のインターフェースと動作状態を確認します。
-- 両側が同梱版と一致し、登録、自動起動、ペアリングが揃っていれば、導入と再起動を省略します。GitHub への接続は不要です。
-- frame-finger-correction と frame-finger-tuning が共用する標準の場所で旧版や残存ファイルを置き換えます。この派生版の調整値を保持し、上流版の設定は引き継ぎません。書き込みや登録に失敗した場合は復元を試みます。成功後は旧ドライバーを削除します。
-- アンインストールでは本派生版の調整値のみ保持し、上流の両プラグインの設定は削除します。導入元を特定できない場合は初期設定を使用します。
-- 問題があれば「実行ログ」をコピーしてください。PC とヘッドセットの操作、終了コード、所要時間を表示します。端末の生出力、IP、認証情報は記録しません。配信中でない場合の pgrep の終了コード 1 は正常です。
+- ホームの **PC のみ → 導入・更新** から、ヘッドセットに接続せずに PC ドライバーと同期アプリを更新できます。PC の SteamVR が起動中なら更新後に再起動してください。ここで「削除」を選ぶと同期が停止し、ペアリングと調整値は残ります。
+- 旧 PC ドライバーでゲーム内の手が動いていても同期状態が更新されない問題を修正しました。左右別に送信の成功を確認し、周波数には中継アプリの送信レートを表示します。
+- 左右の型名が異なる場合の右手認識と、ヘッドセット更新失敗時の復元を改善しました。
+
+同梱のヘッドセットドライバーは **0.5.6** です。初回のペアリングやヘッドセットの同期サービスの更新には「ドライバーとペアリング」の **まとめて導入・更新** を使ってください。破損した設定や出所不明の設定はヘッドセットの `~/.local/share/frame-finger-recovery-*` に退避します。
 
 ## 導入方法
 
@@ -50,7 +50,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 ## 互換性と復元
 
-[確認済みのビルド](compatibility.tsv) は SteamVR **2.19.7** です。他の一部の 2.19.x でも動作報告があります。未確認のバージョンでは警告を表示して互換性を確認します。内部インターフェースを使用するため、SteamVR の更新で動作しなくなる場合があります。ボタンだけで手の形を決めるゲームや一部のアバターでは表示が異なります。
+使用可能な OpenVR インターフェースとコントローラーの入力を確認します。SteamVR とヘッドセット OS のバージョンは照合しません。実行ログをコピーすると、直近の SteamVR バージョンが診断用に含まれます。内部インターフェースの変更によって追跡に影響が出る場合があります。ボタン操作やアバター独自の設定によって手の表示が異なることがあります。
 
 - 手が動かない場合は両コントローラーを起動し、パネルを閉じて同期を確認します。不具合の報告には「実行ログ」の要約とバージョン、モード、再現手順を添えてください。パスワードやペアリング情報の共有は避けてください。
 - 無効化しても調整結果とペアリングは残ります。アンインストールすると両側のドライバー登録、この PC のペアリング、選択したアドレスの資格情報を削除し、この派生版の調整値のみ保持します。ヘッドセットの SteamVR が再起動します。PC 側も起動中なら再起動してください。ヘッドセット側の削除は他の PC にも影響します。
@@ -65,7 +65,5 @@ Windows x64 では Rust MSVC、Visual Studio C++ Build Tools と Windows SDK を
 cargo fetch --locked
 .\scripts\build-windows.ps1 -HeadsetPackage .\FrameFingerTuning-ARM64.tar.gz
 ```
-
-**0.5.4 のテスト結果**　Rust のテスト 46 件と Python のテスト 20 件が成功しました。0.5.1、0.5.2、0.5.3 からの更新を模擬し、調整値と設定の 8 ファイルがすべて維持されることを確認しました。本版での移行と再起動はヘッドセット実機では未確認です。
 
 [MIT ライセンス](LICENSE) · [出典](NOTICE.md) · [OpenVR ライセンス](third_party/openvr-driver/LICENSE) · [サードパーティの表示](scripts/THIRD-PARTY-NOTICES.txt)

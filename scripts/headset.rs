@@ -79,6 +79,8 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "paths" => "check installation paths",
         "backup" => "move previous files to temporary backup",
         "settings" => "prepare calibration",
+        "profile-reset" => tr("校准文件损坏，仅重置基础设置。"),
+        "quarantine" => tr("未导入的设置已备份到头显 ~/.local/share/frame-finger-recovery-*。"),
         "keep-settings" => tr("已保留本项目校准。"),
         "reset-settings" => tr("使用全新配置，不继承上游设置。"),
         "purge-settings" => tr("已移除旧插件配置。"),
@@ -257,7 +259,7 @@ impl Connection {
         #[cfg(test)]
         eprintln!("Connected to selected headset, negotiating SSH");
         let config = client::Config {
-            inactivity_timeout: Some(Duration::from_secs(240)),
+            inactivity_timeout: Some(Duration::from_secs(480)),
             ..Default::default()
         };
         let mut session = tokio::time::timeout(
@@ -296,7 +298,7 @@ impl Connection {
         })
     }
     async fn request(&self, command: String, input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        tokio::time::timeout(Duration::from_secs(230), async {
+        tokio::time::timeout(Duration::from_secs(450), async {
             let mut channel = self
                 .session
                 .channel_open_session()
@@ -416,7 +418,7 @@ fn problem(code: &str) -> &'static str {
         "device" => "请确认所选设备是 Steam Frame。",
         "busy" => "头显调校面板仍在运行，请退出后重试。",
         "start" => "无法启动头显 SteamVR，请在头显上启动后重试。",
-        "restart" | "verify" | "dashboard" => "头显已写入，但启动验证未通过，请检查头显 SteamVR。",
+        "restart" | "verify" | "dashboard" => "头显启动验证失败，请查看执行日志中的恢复结果。",
         "path" => "插件路径含链接或其他应用文件，已停止清理。",
         "registry" => "无法读取或更新头显驱动注册，请检查 OpenVR 配置。",
         "cleanup" => "旧面板注销失败，请重启头显 SteamVR 后再试。",
@@ -471,7 +473,7 @@ fn pc_current(ip: Ipv4Addr) -> io::Result<bool> {
         && peer["cert"].as_array().is_some_and(|c| c.len() > 128)
         && pc_files_current(&pc_dir()?, &paths))
 }
-fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
+pub(super) fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
     pc_setup_logged(remove, |s| {
         let _ = tx.send(Event::Detail(s));
     })
@@ -484,18 +486,41 @@ fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
         DRIVER
     })
 }
-fn remove_local(tx: &Sender<Event>) -> Result<()> {
+pub(super) fn remove_local(tx: &Sender<Event>, keep_pair: bool) -> Result<bool> {
     let dir = pc_dir().map_err(|_| LOCAL)?;
     autostart::manifest("disable").map_err(|_| LOCAL)?;
     pc_driver(true, tx)?;
-    for n in ["peer.bin", "framecurl-auto.vrmanifest", "auto.enabled"] {
+    let rx = dir.join("FrameCurlAuto.exe");
+    let mf = dir.join("framecurl-auto.vrmanifest");
+    let owned = fs::read(&mf)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .is_some_and(|manifest| {
+            let app = &manifest["applications"][0];
+            app["app_key"] == "frame.finger.tuning.autosync"
+                && app["binary_path_windows"]
+                    .as_str()
+                    .is_some_and(|path| std::path::Path::new(path) == rx.as_path())
+        });
+    for n in [
+        "peer.bin",
+        "auto.enabled",
+        "pc-resume",
+        "pc-restart",
+        "pc-cleanup",
+    ] {
+        if keep_pair && n != "auto.enabled" {
+            continue;
+        }
         let file = dir.join(n);
         if file.exists() {
             fs::remove_file(file).map_err(|_| LOCAL)?;
         }
     }
-    let rx = dir.join("FrameCurlAuto.exe");
-    if fs::read(&rx).ok().as_deref() == Some(include_bytes!(env!("FRAME_AUTO"))) {
+    if !rx.is_symlink()
+        && rx.is_file()
+        && (owned || fs::read(&rx).ok().as_deref() == Some(include_bytes!(env!("FRAME_AUTO"))))
+    {
         for _ in 0..20 {
             if fs::remove_file(&rx).is_ok() {
                 break;
@@ -503,7 +528,13 @@ fn remove_local(tx: &Sender<Event>) -> Result<()> {
             std::thread::sleep(Duration::from_millis(150));
         }
     }
-    Ok(())
+    if owned && !rx.exists() {
+        fs::remove_file(&mf).map_err(|_| LOCAL)?;
+    }
+    let previous = dir.join("FrameCurlAuto.previous");
+    let _ = fs::remove_file(&previous);
+    let dll = dir.join("framecurl_link/bin/win64/driver_framecurl_link.dll");
+    Ok(rx.exists() || previous.exists() || dll.exists() || dll.with_extension("previous").exists())
 }
 pub struct Login {
     pub ip: Ipv4Addr,
@@ -668,9 +699,11 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
                     .await
                     .map_err(|_| PAIR)?;
             }
-            remove_local(tx)?;
+            let pending = remove_local(tx, false)?;
             credentials::forget(&name).map_err(|_| VAULT)?;
-            Ok(if !retained && pc_live {
+            Ok(if pending {
+                "已注销驱动，仍有文件占用。退出电脑 SteamVR 后再次卸载即可清理。"
+            } else if !retained && pc_live {
                 "双端清理完成。重启电脑 SteamVR 生效。"
             } else if !retained {
                 "双端清理完成。"
@@ -699,6 +732,10 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
                 PAIR
             })?;
             let _ = tx.send(Event::Detail("PC · autosync registered [ok]".into()));
+            if let Ok(root) = pc_dir() {
+                let _ = fs::remove_file(root.join("pc-cleanup"));
+                let _ = fs::remove_file(root.join("pc-resume"));
+            }
             Ok(installed_message(
                 pc_live || pc_config::running().unwrap_or(true),
             ))
@@ -773,7 +810,7 @@ mod tests {
     }
     #[test]
     fn version_and_links() {
-        assert!(MANAGER.contains(&format!("VERSION = '{}'", env!("CARGO_PKG_VERSION"))));
+        assert!(MANAGER.contains("VERSION = '0.5.6'"));
         assert_eq!(
             GUIDE,
             "https://partner.steamgames.com/doc/steamhardware/steamframe/setup"

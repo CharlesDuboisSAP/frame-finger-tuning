@@ -12,7 +12,7 @@ inline UiStatus parseUiStatus(const std::string& text,int64_t now){
     out.present>255||out.witnessed>255||out.learned>255)return {};
  out.valid=true;out.on=state=="ON";return out;
 }
-enum class LearnOutcome { Invalid, Applied, Insufficient };
+enum class LearnOutcome { Invalid, Applied, Insufficient, SaveFailed };
 inline std::optional<unsigned> parseBatchLearnResult(const std::string& body,const std::string& expected,int64_t now){
  if(body.size()>128||expected.size()!=16)return {};
  std::istringstream input(body);
@@ -31,6 +31,7 @@ inline LearnOutcome parseLearnResult(const std::string& body,const std::string& 
     tag!="FRAME_LEARN_RESULT_2"||id!=expected||stamp<0||stamp>now||now-stamp>3||row>=8||count>63)
   return LearnOutcome::Invalid;
  if((outcome=="applied"&&count>=3)||(outcome=="zero"&&count<3))return LearnOutcome::Applied;
+ if(outcome=="save_failed")return LearnOutcome::SaveFailed;
  if(outcome=="insufficient")return LearnOutcome::Insufficient;
  return LearnOutcome::Invalid;
 }

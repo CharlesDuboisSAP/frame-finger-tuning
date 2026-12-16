@@ -48,6 +48,8 @@ int main() {
     assert(f.stubRead && !std::memcmp(f.stub.data(), reinterpret_cast<const void*>(&d), 16));
     assert(f.backendRead && f.backend == reinterpret_cast<uint64_t>(&heapish));
     // Not vrserver: rejected, and the census is never reached.
+    assert(!f.serverProcess && classifyInputs(f).reason == Reason::SelfNotServer);
+    f.serverProcess = true;
     f.selfSha256 = f.serverSha256 = std::string(64, 'e');
     std::array<Profile, 0> none{};
     auto r = classify(f, none);

@@ -2,7 +2,7 @@
 Run on Linux with: python3 scripts/test-manage-head.py path/to/FrameFingerTuning-ARM64.tar.gz
 """
 from pathlib import Path
-import sys, os, json, hashlib, tempfile, subprocess, importlib.util, io, types, unittest
+import struct, sys, os, json, hashlib, tempfile, subprocess, importlib.util, io, types, unittest
 from unittest.mock import patch
 
 def module(name,path):
@@ -16,6 +16,10 @@ if sys.platform=='win32':
     sys.modules.setdefault('fcntl',types.SimpleNamespace(LOCK_NB=1,LOCK_EX=2,flock=lambda *args:None))
 m=module('manage',Path(__file__).with_name('manage-head.py'))
 package=Path(sys.argv.pop(1)).read_bytes();checksum=hashlib.sha256(package).hexdigest()
+PROFILE='FRAME_FINGER_PROFILE_4 1 0\n'+''.join(f'{i//4} {i%4} 1 dynamic 0.1 0.9\n' for i in range(8))
+def poses():
+    return b''.join(struct.pack('<8f',0,0,0,1,*((0,1,0,0) if i in (39,101) else (1,0,0,0))) for i in range(124))
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
@@ -74,7 +78,7 @@ class Lifecycle(unittest.TestCase):
             if self.fail_install:return subprocess.CompletedProcess(args,1)
         elif args[0]=='python3' and Path(args[1]).name=='reference.py':
             if self.ref_error:return subprocess.CompletedProcess(args,1)
-            Path(args[2]).write_bytes(bytes(3968))
+            Path(args[2]).write_bytes(poses())
         elif args[0]=='python3':
             self.assertEqual(args[2],'uninstall')
             self.stage(Path(args[1]),['uninstall'])
@@ -83,7 +87,7 @@ class Lifecycle(unittest.TestCase):
         elif args[:3]==('systemctl','--user','restart'):
             self.restarts+=1;self.open=m.LIB.is_file()
             if not self.open:return subprocess.CompletedProcess(args,0)
-            (m.STATE/'curl-status.txt').write_text('linked=true');(m.STATE/'ui-heartbeat.txt').touch()
+            (m.STATE/'curl-status.txt').write_text('linked=true refs_ready=true');(m.STATE/'ui-heartbeat.txt').touch()
             for n in ['curl-status.txt','ui-heartbeat.txt']:os.utime(m.STATE/n,(m.time.time()+.1,m.time.time()+.1))
         elif args[:3]==('systemctl','--user','start'):self.active=True
         else:raise AssertionError(args)
@@ -99,12 +103,12 @@ class Lifecycle(unittest.TestCase):
     def test_lifecycle(self):
         self.assertEqual(self.run_action('query')['version'],'none');self.active=False
         self.assertEqual(self.run_action('install')['version'],m.VERSION);self.assertTrue(self.active)
-        (m.STATE/'preferences.txt').write_text('test-data')
+        (m.STATE/'preferences.txt').write_text(PROFILE)
         self.assertTrue(self.run_action('inspect')['current'])
         self.assertTrue(self.run_action('install')['unchanged']);self.assertEqual((self.installs,self.restarts),(1,1))
         self.run_action('disable');self.run_action('disable');self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'0')
         self.run_action('enable');self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13');self.assertFalse(m.DISABLED.exists())
-        self.assertEqual(self.run_action('uninstall')['version'],'none');self.assertEqual(self.restarts,3);self.assertEqual((m.STATE/'preferences.txt').read_text(),'test-data');self.assertEqual(self.run_action('uninstall')['version'],'none')
+        self.assertEqual(self.run_action('uninstall')['version'],'none');self.assertEqual(self.restarts,3);self.assertEqual((m.STATE/'preferences.txt').read_text(),PROFILE);self.assertEqual(self.run_action('uninstall')['version'],'none')
     def test_stream_guard(self):
         self.stream=True
         with self.assertRaisesRegex(m.Problem,'stream'):self.run_action('install')
@@ -162,7 +166,7 @@ class Lifecycle(unittest.TestCase):
                 (m.STATE/'curl-mode.txt').write_text('5')
                 self.run_action('install')
                 self.assertFalse(any((m.STATE/n).exists() for n in m.CALIBRATION))
-                self.assertEqual((m.STATE/'reference.bin').read_bytes(),bytes(3968))
+                self.assertEqual((m.STATE/'reference.bin').read_bytes(),poses())
                 self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13')
                 self.run_action('uninstall')
     def test_direct_legacy_removal(self):
@@ -178,7 +182,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text('saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
@@ -191,7 +195,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(m.calibration_hashes(),expected)
     def test_changed_after_uninstall_expires_receipt(self):
         self.run_action('install')
-        (m.STATE/'preferences.txt').write_text('mine')
+        (m.STATE/'preferences.txt').write_text(PROFILE)
         self.run_action('uninstall')
         (m.STATE/'preferences.txt').write_text('foreign')
         self.run_action('install')
@@ -252,6 +256,91 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(self.run_action('inspect')['current'])
         self.assertTrue(self.run_action('install')['restarted'])
         self.assertTrue(self.run_action('inspect')['current'])
+    def test_restart_failure_restores_previous_generation(self):
+        self.legacy('Frame Finger Tuning')
+        with patch.object(m,'restart_and_verify',side_effect=m.Problem('verify')):
+            with self.assertRaisesRegex(m.Problem,'verify'):self.run_action('install')
+        self.assertEqual(m.LIB.read_bytes(),b'old')
+        self.assertTrue((m.ROOT/'releases'/('a'*64)).exists())
+        self.assertEqual((m.STATE/'preferences.txt').read_text(),'legacy')
+        self.assertEqual(m.registrations(),1)
+
+    def test_broken_settings_repaired_independently(self):
+        self.run_action('install')
+        (m.STATE/'preferences.txt').write_text('FRAME_FINGER_PROFILE_4 1')
+        (m.STATE/'thumb-space.txt').write_text('saved')
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.run_action('install')
+        self.assertFalse((m.STATE/'preferences.txt').exists())
+        self.assertEqual((m.STATE/'thumb-space.txt').read_text(),'saved')
+        saved=list(m.ROOT.parent.glob('frame-finger-recovery-*/preferences.txt'))
+        self.assertEqual(saved[0].read_text(),'FRAME_FINGER_PROFILE_4 1')
+        self.assertTrue(self.run_action('inspect')['current'])
+
+    def test_bad_poses_mode_and_launcher(self):
+        self.run_action('install')
+        for f,b in [(m.STATE/'reference.bin',bytes(3968)),(m.STATE/'curl-mode.txt',b'oops'),(m.ROOT/'dashboard-launch',b'')]:
+            f.write_bytes(b)
+            self.assertFalse(self.run_action('inspect')['current'])
+            self.assertTrue(self.run_action('install')['restarted'])
+            self.assertTrue(self.run_action('inspect')['current'])
+            self.assertTrue(m.valid_reference(m.STATE/'reference.bin'))
+
+    def test_old_and_new_driver_startup_status(self):
+        self.run_action('install')
+        self.assertTrue(m.skeleton_ready('mode=13 linked=true'))
+        self.assertFalse(m.skeleton_ready('mode=13 linked=true refs_ready=false'))
+        self.assertFalse(m.skeleton_ready('mode=13 linked=false refs_ready=true'))
+        self.assertTrue(m.skeleton_ready('mode=13 linked=true refs_ready=true'))
+        (m.STATE/'reference.bin').write_bytes(bytes(3968))
+        self.assertFalse(m.skeleton_ready('mode=13 linked=true'))
+
+    def test_changed_language_keeps_other_files(self):
+        self.run_action('install')
+        (m.STATE/'preferences.txt').write_text(PROFILE)
+        (m.STATE/'thumb-space.txt').write_text('saved')
+        (m.STATE/'language.txt').write_text('zh')
+        self.run_action('uninstall')
+        (m.STATE/'language.txt').write_text('en')
+        self.run_action('install')
+        self.assertEqual((m.STATE/'preferences.txt').read_text(),PROFILE)
+        self.assertEqual((m.STATE/'thumb-space.txt').read_text(),'saved')
+        self.assertFalse((m.STATE/'language.txt').exists())
+
+    def test_unknown_origin_quarantines_calibration(self):
+        self.run_action('install')
+        (m.STATE/'preferences.txt').write_text(PROFILE)
+        (m.ROOT/'selection.json').unlink()
+        m.LIB.unlink()
+        self.run_action('install')
+        self.assertFalse((m.STATE/'preferences.txt').exists())
+        saved=list(m.ROOT.parent.glob('frame-finger-recovery-*/preferences.txt'))
+        self.assertEqual(saved[0].read_text(),PROFILE)
+
+    def test_disable_then_reinstall(self):
+        for value in ('5','0'):
+            self.run_action('install')
+            (m.STATE/'curl-mode.txt').write_text(value)
+            self.run_action('disable')
+            self.run_action('uninstall')
+            self.run_action('install')
+            self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),value)
+
+    def test_failed_enable_disable_state(self):
+        self.run_action('install')
+        with patch.object(m,'close_panel',side_effect=m.Problem('busy')):
+            with self.assertRaisesRegex(m.Problem,'busy'):self.run_action('disable')
+        self.assertFalse(m.DISABLED.exists())
+        self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'13')
+        self.run_action('disable')
+        with patch.object(m,'restart_and_verify',side_effect=m.Problem('verify')):
+            with self.assertRaisesRegex(m.Problem,'verify'):self.run_action('enable')
+        self.assertTrue(m.DISABLED.exists())
+        self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'0')
+        self.assertFalse(self.run_action('inspect')['current'])
+        self.run_action('enable')
+        self.assertTrue(self.run_action('inspect')['current'])
+
     def test_pairing_service_and_scripts(self):
         base=self.home/'.local/share/framecurl-auto'
         unit=self.home/'.config/systemd/user/framecurl-auto.service'

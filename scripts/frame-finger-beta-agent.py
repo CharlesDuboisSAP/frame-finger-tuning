@@ -11,8 +11,6 @@ class Agent:
  ui_name="frame-finger-settings-beta"
  ui_hash="2bd98f49be3f3552519aafc73b53338cb225144255d94b6b40b5f11b9b108290"
  build_marker="all8_v1"
- server_hash='cb97844fb2f315637bf3ef3ae9620052c4f3a1e8d537a4933b5010ce11be5b72'
- cv_hash='44e19eeb547a3663c8db3b77b5743cca6596c4fa5e03d6348e83320b686d1e83'
  strict_mapping=False
  def ui_path(self):return BASE/'bounded-scalar-candidate'/self.ui_name
  def __init__(self):self.log=None;self.attached=False;self.started=False;self.finished=False;self.lock=None;self.until=0
@@ -55,13 +53,12 @@ class Agent:
   self.lock=(BASE/'scalar-audit/off-vtable-control.lock').open('a');fcntl.flock(self.lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
   server=Path('/opt/steamvr/bin/linuxarm64/vrserver')
   cv=Path('/opt/steamvr/drivers/cv/bin/linuxarm64/driver_cv.so')
-  paths={LIB:self.driver_hash,self.ui_path():self.ui_hash,server:self.server_hash,cv:self.cv_hash}
+  paths={LIB:self.driver_hash,self.ui_path():self.ui_hash}
   for path,digest in paths.items():
    if path.is_symlink():raise RuntimeError(f'Unexpected symlink: {path}')
    with path.open('rb') as stream:actual=hashlib.file_digest(stream,'sha256').hexdigest()
    if actual!=digest:
-    kind='Unsupported SteamVR build' if path.is_relative_to('/opt/steamvr') else 'Unknown app binary'
-    raise RuntimeError(f'{kind}: {path.name} sha256={actual}; correction OFF')
+    raise RuntimeError(f'Unknown app binary: {path.name} sha256={actual}; correction OFF')
   pids=subprocess.check_output(['pgrep','-x','vrserver'],text=True).split()
   if len(pids)!=1:raise RuntimeError('Expected one vrserver')
   inode=LIB.stat().st_ino
@@ -70,18 +67,15 @@ class Agent:
    fields=line.split()
    if len(fields)==6 and fields[5]==str(LIB) and int(fields[4])==inode:mapped=True
   if self.strict_mapping:
-   with Path(f'/proc/{pids[0]}/exe').open('rb') as stream:
-    if hashlib.file_digest(stream,'sha256').hexdigest()!=self.server_hash:raise RuntimeError('Unsupported SteamVR running executable')
+   if not Path(f'/proc/{pids[0]}/exe').samefile(server):raise RuntimeError('Unexpected running executable')
    # Overlay mounts can report the backing device in maps and the virtual
    # device in stat. Verify the process-root file and exact non-deleted inode.
    process_cv=Path(f'/proc/{pids[0]}/root') / str(cv).lstrip('/')
    with process_cv.open('rb') as stream:
     cv_inode=os.fstat(stream.fileno()).st_ino
-    if hashlib.file_digest(stream,'sha256').hexdigest()!=self.cv_hash:
-     raise RuntimeError('Unsupported SteamVR process-root cv image')
    if not any(len(fields)==6 and fields[5]==str(cv) and 'x' in fields[1] and int(fields[4])==cv_inode
               for fields in (line.split() for line in Path(f'/proc/{pids[0]}/maps').read_text().splitlines())):
-    raise RuntimeError('Unsupported SteamVR mapped cv image')
+    raise RuntimeError('Unexpected controller module')
   if not mapped and not self.strict_mapping:
    # Disk restoration/replacement need not unload the resident NODELETE module.
    # Require this process's explicit build marker as well as a mapped library.

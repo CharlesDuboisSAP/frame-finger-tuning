@@ -68,20 +68,8 @@ def main(release=None):
         agent.ui_hash = manifest['frame-finger-settings-beta']
         agent.ui_path = lambda: release / agent.ui_name
     trial = not release and module.LIB.is_file() and module.hashlib.sha256(module.LIB.read_bytes()).hexdigest() == NOV_DRIVER_HASH
-    nov_server = '430c259a8e47ef94824462d98dd0d5bc78d0d1b0ed2f0e2c50e9562982fe06ad'
-    nov_cv = 'e54b20b9aba50b63b80a37e6b7d7b61454808dedd3f967d8c81f0c9460d18b7b'
-    packaged_nov = False
-    experimental = False
-    if release:
-        binary = (release / 'driver_frame_finger_standalone.so').read_bytes()
-        packaged_nov = nov_server.encode() in binary and nov_cv.encode() in binary
-        experimental = (b'FrameCompat: experimental-observation-v1' in binary
-                        and b'observe-activate.txt' in agent.ui_path().read_bytes())
     if trial:
         agent.driver_hash = NOV_DRIVER_HASH
-    if trial or packaged_nov:
-        agent.server_hash = nov_server
-        agent.cv_hash = nov_cv
         agent.strict_mapping = True
     env = dict(os.environ, LD_LIBRARY_PATH='/opt/steamvr/bin/linuxarm64')
     stopping = False
@@ -110,7 +98,7 @@ def main(release=None):
             return
         if ui.poll() is not None or not agent.ui_info().get('alive'):
             raise RuntimeError(f'UI did not become ready (exit={ui.poll()})')
-        if experimental:
+        if release:
             # This release has its own native run-time validation and lifecycle.
             # The legacy fixed-fingerprint supervisor cannot start this route.
             try:
@@ -131,7 +119,7 @@ def main(release=None):
         except Exception as error:
             # Keep the VR screen usable, including CLOSE, rather than flash and exit.
             log.warning("Startup blocked: %s", error)
-            code = 'RESTART_REQUIRED' if 'Beta not loaded' in str(error) else 'UPDATE_REQUIRED' if 'Unsupported SteamVR' in str(error) else 'START_FAILED'
+            code = 'RESTART_REQUIRED' if 'Beta not loaded' in str(error) else 'START_FAILED'
             write_issue(code)
             agent.close()
             wait_for_ui(ui, lambda: stopping)

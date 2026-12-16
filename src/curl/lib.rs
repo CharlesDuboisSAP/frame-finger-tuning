@@ -1,6 +1,6 @@
-//! Steam Frame, validated on SteamVR 2.19.7. In-process OpenVR add-on, loaded by vrpathreg.
+//! Steam Frame. In-process OpenVR add-on, loaded by vrpathreg.
 mod channels;
-mod compat;
+mod controller;
 mod filter;
 mod poses;
 mod separation;
@@ -57,44 +57,13 @@ struct Input005 {
     update_skeleton: AtomicUsize,
 }
 #[repr(C)]
-struct Props {
-    read: unsafe extern "C" fn(P, u64, *mut Read, u32) -> i32,
-    write: usize,
-    err: usize,
-    container: unsafe extern "C" fn(P, u32) -> u64,
-}
-#[repr(C)]
-struct Read {
-    key: i32,
-    buf: P,
-    size: u32,
-    tag: u32,
-    needed: u32,
-    err: i32,
-}
-#[repr(C)]
 struct Context {
     get: unsafe extern "C" fn(P, S, *mut i32) -> P,
 }
 const SERVER: &str = "/opt/steamvr/bin/linuxarm64/vrserver";
-const CV: &str = "/opt/steamvr/drivers/cv/bin/linuxarm64/driver_cv.so";
 extern "C" {
-    fn SHA256(p: *const u8, n: usize, out: *mut u8) -> *mut u8;
     fn getpagesize() -> i32;
     fn mprotect(addr: P, len: usize, prot: i32) -> i32;
-}
-fn hash_file(path: &str) -> String {
-    let Ok(bytes) = fs::read(path) else {
-        return String::new();
-    };
-    let mut digest = [0u8; 32];
-    if unsafe { SHA256(bytes.as_ptr(), bytes.len(), digest.as_mut_ptr()) }.is_null() {
-        return String::new();
-    }
-    digest
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
 }
 fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -118,6 +87,23 @@ static API: AtomicUsize = AtomicUsize::new(0);
 static PROPS: AtomicUsize = AtomicUsize::new(0);
 static LEFT: AtomicU32 = AtomicU32::new(64);
 static RIGHT: AtomicU32 = AtomicU32::new(64);
+static HANDS: AtomicU32 = AtomicU32::new(0);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_hands(mask: u32) {
+    let lost = HANDS.swap(mask, AcqRel) & !mask;
+    for (side, id) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
+        .into_iter()
+        .enumerate()
+    {
+        if lost & (1 << side) != 0 {
+            channels::clear_device(id);
+            thumb::clear(side);
+            if let Ok(mut cache) = CACHE[side].try_lock() {
+                *cache = None;
+            }
+        }
+    }
+}
 static SPEED: AtomicU32 = AtomicU32::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 // Only successful submissions for the matching live controller advance this counter.
@@ -181,7 +167,7 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         .into_iter()
         .enumerate()
     {
-        if id >= 64 {
+        if id >= 64 || HANDS.load(Acquire) & (1 << side) == 0 {
             continue;
         }
         let level = channels::levels(id as usize, mode);
@@ -254,21 +240,6 @@ static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 unsafe fn table<'a, T>(p: P) -> &'a T {
     &**p.cast::<*const T>()
 }
-unsafe fn name_matches(props: P, container: u64, key: i32, expected: &[u8]) -> bool {
-    let mut buf = [0u8; 96];
-    let mut r = Read {
-        key,
-        buf: buf.as_mut_ptr().cast(),
-        size: 96,
-        tag: 5,
-        needed: 0,
-        err: -1,
-    };
-    (table::<Props>(props).read)(props, container, &mut r, 1) == 0
-        && r.err == 0
-        && r.tag == 5
-        && buf.starts_with(expected)
-}
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn framecurl_frame() {
     let now = Instant::now();
@@ -285,22 +256,7 @@ pub unsafe extern "C" fn framecurl_frame() {
     if p.is_null() {
         return;
     }
-    let mut ids = [64; 2];
-    for i in 1..64 {
-        if ids.iter().all(|v| *v < 64) {
-            break;
-        }
-        let c = (table::<Props>(p).container)(p, i);
-        if c == 0 || !name_matches(p, c, 7000, b"frame_controller\0") {
-            continue;
-        }
-        if name_matches(p, c, 1001, b"Roy_Left\0") {
-            ids[0] = i
-        }
-        if name_matches(p, c, 1001, b"Roy_Right\0") {
-            ids[1] = i
-        }
-    }
+    let ids = controller::ids(p);
     for (side, old) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
         .into_iter()
         .enumerate()
@@ -368,7 +324,7 @@ pub unsafe extern "C" fn framecurl_frame() {
         ),
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
-    report(&format!("mode={mode} live={live} left_caps=[{}] right_caps=[{}] linked={linked} speed={speed} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    report(&format!("mode={mode} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} speed={speed} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -394,6 +350,9 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     } else {
         return pass();
     };
+    if HANDS.load(Acquire) & (1 << side) == 0 {
+        return pass();
+    }
     let Ok(mut slot) = CACHE[side].try_lock() else {
         return pass();
     };
@@ -487,7 +446,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     }
     rc
 }
-// Only the data entry for the SDK's UpdateSkeletonComponent in this verified build.
+// Only the data entry for the SDK's UpdateSkeletonComponent.
 // Reject executable or shared data pages, other drivers' callbacks and changed owners.
 fn owned(maps: &str, p: usize, perms: &str) -> bool {
     maps.lines().any(|l| {
@@ -550,15 +509,9 @@ pub unsafe extern "C" fn framecurl_init(ctx: P) -> i32 {
     if ctx.is_null()
         || fs::read_link("/proc/self/exe").ok().as_deref() != Some(std::path::Path::new(SERVER))
     {
-        report("inactive unsupported-build");
+        report("inactive wrong-process");
         return 0;
     }
-    let version = if compat::verified(&hash_file(SERVER), &hash_file(CV), true) {
-        String::new()
-    } else {
-        compat::warning()
-    };
-    let _ = fs::write(home().join("version-warning.txt"), version);
     let get = |s: &CStr| {
         let mut e = 0;
         let p = (table::<Context>(ctx).get)(ctx, s.as_ptr(), &mut e);

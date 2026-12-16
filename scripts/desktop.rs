@@ -1,19 +1,6 @@
 //! Frame Finger Tuning desktop control center. All potentially blocking tasks run off the UI thread.
 use super::language::tr;
 use super::*;
-fn display_string(s: &str) -> String {
-    if language::code() == "zh" {
-        return s.into();
-    }
-    if let Some(v) = s.strip_prefix("此版本 SteamVR 可能不兼容，当前兼容版本为：")
-    {
-        return format!("{}{v}", tr("此版本 SteamVR 可能不兼容，当前兼容版本为："));
-    }
-    if let Some(v) = s.strip_prefix("上次运行 ") {
-        return tr("上次运行 {v}").replace("{v}", v);
-    }
-    tr(s).into()
-}
 use eframe::egui::{
     self as e, pos2, vec2, Align2, Color32 as C, FontId, RichText as T, Stroke, Vec2,
 };
@@ -51,6 +38,55 @@ fn get(s: &str, k: &str) -> String {
         .unwrap_or("")
         .into()
 }
+// 0.5.4 and earlier reported active poses and monotonic submission counters.
+#[derive(Default, Clone, PartialEq)]
+struct LegacyCounters {
+    pid: u32,
+    counts: [u64; 2],
+    changed: [Option<Instant>; 2],
+}
+impl LegacyCounters {
+    fn read(&mut self, drv: &str, connected: bool, now: Instant) -> (u8, u8) {
+        if !connected || drv.contains("synced=") {
+            *self = Self::default();
+            return submission_state(drv, connected);
+        }
+        let pair = |k: &str| drv.split_once(k)?.1.split_once(']')?.0.split_once(',');
+        let Some((l, r)) = pair("submitted=[") else {
+            return (0, 0);
+        };
+        let (Ok(left), Ok(right), Ok(pid)) = (
+            l.trim().parse::<u64>(),
+            r.trim().parse::<u64>(),
+            get(drv, "pid=").parse::<u32>(),
+        ) else {
+            return (0, 0);
+        };
+        let Some((l, r)) = pair("active=[") else {
+            return (0, 0);
+        };
+        let active = [l.trim() == "true", r.trim() == "true"];
+        let (mut rx, mut synced) = (0, 0);
+        for (i, n) in [left, right].into_iter().enumerate() {
+            if self.pid != pid || n < self.counts[i] || !active[i] {
+                self.changed[i] = None;
+            } else if n > self.counts[i] {
+                self.changed[i] = Some(now);
+            }
+            self.counts[i] = n;
+            if active[i] {
+                rx |= 1 << i;
+                if self.changed[i]
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1600))
+                {
+                    synced |= 1 << i;
+                }
+            }
+        }
+        self.pid = pid;
+        (rx, synced)
+    }
+}
 #[derive(Default, Clone, PartialEq)]
 struct Monitor {
     running: bool,
@@ -59,13 +95,28 @@ struct Monitor {
     enabled: bool,
     link: bool,
     hands: u8,
+    received: u8,
     hz: Option<f32>,
     mode: u8,
     issue: String,
     driver: bool,
 }
+fn submission_state(drv: &str, connected: bool) -> (u8, u8) {
+    if !connected {
+        return (0, 0);
+    }
+    let bits = |key| {
+        get(drv, key)
+            .parse::<u8>()
+            .ok()
+            .filter(|v| *v <= 3)
+            .unwrap_or_default()
+    };
+    let rx = bits("received=");
+    (rx, rx & bits("synced="))
+}
 impl Monitor {
-    fn read(dir: &Path) -> Self {
+    fn read(dir: &Path, legacy: &mut LegacyCounters) -> Self {
         let dp = dir.join("status.txt");
         let rp = dir.join("rates.txt");
         let relay = file(&dir.join("auto-status.txt"));
@@ -78,16 +129,6 @@ impl Monitor {
         let running = fresh(&dp, 5) && drv.contains(" ready devices=");
         let paired = dir.join("peer.bin").is_file();
         let installed = reg().is_ok();
-        let hands = if running {
-            match () {
-                _ if drv.contains("active=[true, true]") => 3,
-                _ if drv.contains("active=[true, false]") => 1,
-                _ if drv.contains("active=[false, true]") => 2,
-                _ => 0,
-            }
-        } else {
-            0
-        };
         let issue = if !installed {
             "请先安装并运行一次 SteamVR"
         } else if drv.contains("unsupported-layout") || drv.contains("unsupported-api") {
@@ -97,7 +138,13 @@ impl Monitor {
         } else {
             ""
         };
-        let link = running && enabled && relay.contains(" connected ") && fresh(&rp, 8);
+        let link = running
+            && enabled
+            && paired
+            && driver
+            && relay.contains(" connected ")
+            && fresh(&rp, 8);
+        let (received, hands) = legacy.read(&drv, link && fresh(&dp, 2), Instant::now());
         let hz = if hands != 0 && fresh(&rp, 7) {
             get(&rates, "output_hz=")
                 .parse::<f32>()
@@ -114,6 +161,7 @@ impl Monitor {
             running,
             link,
             hands,
+            received,
             hz,
             issue: issue.into(),
             mode: get(&relay, "mode=").parse().unwrap_or_default(),
@@ -122,20 +170,6 @@ impl Monitor {
     fn prompt(&self) -> (&str, &str, C) {
         if !self.issue.is_empty() {
             return ("需要检查", &self.issue, RED);
-        }
-        if self.hands == 3 {
-            return (
-                "双手同步中",
-                "现在可以进入游戏。关闭此窗口不会停止自动同步。",
-                GREEN,
-            );
-        }
-        if self.hands > 0 {
-            return (
-                "单手同步中",
-                "请唤醒另一只手柄，检查两端面板是否已收起。",
-                AMBER,
-            );
         }
         if !self.paired {
             return (
@@ -168,6 +202,27 @@ impl Monitor {
                 AMBER,
             );
         }
+        if self.hands == 3 {
+            return (
+                "双手同步中",
+                "现在可以进入游戏。关闭此窗口不会停止自动同步。",
+                GREEN,
+            );
+        }
+        if self.hands > 0 {
+            return (
+                "单手同步中",
+                "请唤醒另一只手柄，检查两端面板是否已收起。",
+                AMBER,
+            );
+        }
+        if self.received != 0 {
+            return (
+                "已收到手骨",
+                "等待 SteamVR 提交手骨，请检查手柄连接并收起面板。",
+                AMBER,
+            );
+        }
         if self.mode == 0 {
             return (
                 "等待手骨映射",
@@ -182,26 +237,8 @@ impl Monitor {
         )
     }
 }
-fn version() -> (String, String) {
-    use sha2::{Digest, Sha256};
-    let Ok(tool) = reg() else {
-        return ("尚未检测到".into(), "请先启动一次 SteamVR".into());
-    };
-    let Some(rt) = tool.ancestors().nth(3) else {
-        return ("路径异常".into(), "请检查 SteamVR 安装".into());
-    };
-    let hash = |n: &str| {
-        fs::read(rt.join(n))
-            .ok()
-            .map(|v| format!("{:x}", Sha256::digest(v)))
-            .unwrap_or_default()
-    };
-    let server = hash("bin/win64/vrserver.exe");
-    let vrlink = hash("drivers/vrlink/bin/win64/driver_vrlink.dll");
-    if let Some(ver) = compat::matched(&server, &vrlink, false) {
-        return (ver.into(), "已验证".into());
-    }
-    let mut recent = String::new();
+// Only read the last reported version when copying diagnostics.
+fn logged_steamvr_version() -> String {
     if let Ok(base) = local() {
         let meta = file(&base.join("openvr/openvrpaths.vrpath"));
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&meta) {
@@ -212,18 +249,21 @@ fn version() -> (String, String) {
                     let log = String::from_utf8_lossy(&buf[..n]);
                     if let Some((_, s)) = log.split_once("vrserver ") {
                         let v = s.split_whitespace().next().unwrap_or("");
-                        if !v.is_empty() && v.chars().all(|c| c == '.' || c.is_ascii_digit()) {
-                            recent = format!("上次运行 {v}")
+                        if v.split('.').count() == 3
+                            && v.split('.').all(|n| {
+                                !n.is_empty()
+                                    && n.len() <= 3
+                                    && n.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        {
+                            return v.to_owned();
                         }
                     }
                 }
             }
         }
     }
-    if recent.is_empty() {
-        recent = "版本待确认".into()
-    };
-    (recent, compat::warning())
+    "unknown".into()
 }
 fn style(ctx: &e::Context) {
     let mut f = e::FontDefinitions::default();
@@ -390,7 +430,7 @@ fn card(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
         });
 }
 fn label(ui: &mut e::Ui, s: &str, sz: f32, c: C) {
-    ui.label(T::new(display_string(s)).size(sz).color(c));
+    ui.label(T::new(tr(s)).size(sz).color(c));
 }
 fn logo(ui: &mut e::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(50., 50.), e::Sense::hover());
@@ -475,7 +515,10 @@ struct Desk {
     scan: Option<Receiver<discovery::Hits>>,
     results: Option<discovery::Hits>,
     monitor: Monitor,
-    version: (String, String),
+    legacy: LegacyCounters,
+    pc_cache: pc_manage::Cache,
+    pc_state: pc_manage::State,
+    local_busy: bool,
     next: Instant,
     notice: Option<(String, C, Instant)>,
     busy: Option<Receiver<headset::Event>>,
@@ -499,6 +542,8 @@ fn operation(a: &str) -> &'static str {
         "uninstall" => "一键卸载",
         "frame_install" => "安装或更新头显驱动",
         "frame_remove" => "卸载头显驱动",
+        "pc_install" => "安装或更新电脑驱动",
+        "pc_remove" => "卸载电脑驱动",
         "forget" => "忘记凭据",
         _ => "查询版本",
     }
@@ -575,6 +620,23 @@ impl Desk {
     }
     fn start(&mut self, action: &'static str) {
         if self.busy.is_some() || self.preview.is_some() {
+            return;
+        }
+        if matches!(action, "pc_install" | "pc_remove") {
+            if action == "pc_remove" && self.confirm != Some(action) {
+                self.confirm = Some(action);
+                return;
+            }
+            self.confirm = None;
+            let (tx, rx) = mpsc::channel();
+            self.busy = Some(rx);
+            self.local_busy = true;
+            self.record(operation(action));
+            self.note(operation(action), AMBER);
+            thread::spawn(move || {
+                let result = pc_manage::run(action == "pc_remove", &tx);
+                let _ = tx.send(headset::Event::Done(result));
+            });
             return;
         }
         self.identity_changed();
@@ -656,18 +718,27 @@ impl Desk {
                 Event::Done(result) => {
                     self.busy = None;
                     self.next = Instant::now();
-                    self.stored = self.identity.is_some_and(|ip| {
-                        credentials::exists(&credentials::target(headset::USER, ip))
-                    });
-                    if !self.stored && self.headset_version.as_deref() == Some("none") {
-                        self.save = false;
+                    self.pc_cache = pc_manage::Cache::default();
+                    if !self.local_busy {
+                        self.stored = self.identity.is_some_and(|ip| {
+                            credentials::exists(&credentials::target(headset::USER, ip))
+                        });
+                        if !self.stored && self.headset_version.as_deref() == Some("none") {
+                            self.save = false;
+                        }
                     }
+                    self.local_busy = false;
                     let ok = result.is_ok();
                     let t = match result {
                         Ok(t) | Err(t) => t,
                     };
                     self.record(t);
-                    if ok && t == headset::RESTART {
+                    if ok
+                        && matches!(
+                            t,
+                            headset::RESTART | pc_manage::LOCKED | pc_manage::REMOVED_LIVE
+                        )
+                    {
                         self.notice =
                             Some((t.into(), AMBER, Instant::now() + Duration::from_secs(60)));
                     } else {
@@ -679,7 +750,8 @@ impl Desk {
         if self.preview.is_none() && Instant::now() >= self.next {
             self.next = Instant::now() + Duration::from_millis(800);
             if let Ok(root) = pc_dir() {
-                let m = Monitor::read(&root);
+                let m = Monitor::read(&root, &mut self.legacy);
+                self.pc_state = self.pc_cache.read(&root, m.running);
                 if self.busy.is_none() && m.hands != self.monitor.hands && m.hands == 3 {
                     self.note("左右手已就绪，正在同步手骨。", GREEN)
                 }
@@ -706,41 +778,13 @@ impl Desk {
                         25.,
                         TEXT,
                     );
-                    label(ui, "电脑输出频率", 14., MUTED);
+                    label(ui, "同步发送频率", 14., MUTED);
                 });
             });
             ui.add_space(3.);
             station(ui, &m);
         });
         self.connection(ui);
-        ui.horizontal_wrapped(|ui| {
-            label(
-                ui,
-                &format!("SteamVR   {}", display_string(&self.version.0)),
-                15.,
-                TEXT,
-            );
-            label(
-                ui,
-                &self.version.1,
-                14.,
-                if self.version.1 == "已验证" {
-                    GREEN
-                } else {
-                    AMBER
-                },
-            );
-            label(
-                ui,
-                if m.driver {
-                    "电脑驱动已安装。校准请在头显内打开「Frame 指尖调校」。"
-                } else {
-                    "电脑驱动尚未安装。仅使用一体机时可以跳过。"
-                },
-                14.,
-                MUTED,
-            );
-        });
         self.maintenance(ui);
     }
     fn connection(&mut self, ui: &mut e::Ui) {
@@ -879,26 +923,89 @@ impl Desk {
         });
     }
     fn maintenance(&mut self, ui: &mut e::Ui) {
-        card(ui, |ui| {
-            label(ui, "仅管理头显", 18., TEXT);
-            ui.horizontal_wrapped(|ui| {
-                for action in ["frame_install", "frame_remove"] {
-                    if button(ui, operation(action), 204., false) {
-                        self.start(action);
-                    }
-                }
-                if button(ui, "重新检测", 135., false) {
-                    self.version = version();
-                    self.note("已重新检测电脑端版本。", GREEN);
-                }
-            });
-            label(
-                ui,
-                "仅使用一体机时，安装头显驱动即可。卸载仅保留本项目校准。",
-                14.,
-                MUTED,
-            );
+        use pc_manage::State;
+        let state = self.pc_state;
+        let mut action = None;
+        ui.columns(2, |cols| {
+            for (i, ui) in cols.iter_mut().enumerate() {
+                let pc = i == 1;
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        label(
+                            ui,
+                            if pc {
+                                "仅管理电脑"
+                            } else {
+                                "仅管理头显"
+                            },
+                            18.,
+                            TEXT,
+                        );
+                        ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                            if pc {
+                                label(
+                                    ui,
+                                    state.label(),
+                                    14.,
+                                    match state {
+                                        State::Current => GREEN,
+                                        State::Missing => MUTED,
+                                        _ => AMBER,
+                                    },
+                                );
+                            } else if let Some(v) = &self.headset_version {
+                                label(
+                                    ui,
+                                    match v.as_str() {
+                                        "none" => "未安装",
+                                        "unknown" => "旧版",
+                                        s => s,
+                                    },
+                                    14.,
+                                    MUTED,
+                                );
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width() - GAP;
+                        if button(
+                            ui,
+                            "安装 / 更新",
+                            width * 0.60,
+                            pc && state == State::Update,
+                        ) {
+                            action = Some(if pc { "pc_install" } else { "frame_install" });
+                        }
+                        if button(ui, "卸载驱动", width * 0.40, false) {
+                            action = Some(if pc { "pc_remove" } else { "frame_remove" });
+                        }
+                    });
+                    let hint = if !pc {
+                        "仅玩一体机时使用。卸载保留本项目校准。"
+                    } else {
+                        match state {
+                            State::Restart => "请重启电脑 SteamVR 以加载更新。",
+                            State::Cleanup => "退出电脑 SteamVR 后再次卸载。",
+                            _ => "无需连接头显，保留配对和校准。",
+                        }
+                    };
+                    label(
+                        ui,
+                        hint,
+                        14.,
+                        if matches!(state, State::Restart | State::Cleanup) && pc {
+                            AMBER
+                        } else {
+                            MUTED
+                        },
+                    );
+                });
+            }
         });
+        if let Some(a) = action {
+            self.start(a);
+        }
     }
     fn log_view(&mut self, ui: &mut e::Ui) {
         card(ui, |ui| {
@@ -908,19 +1015,12 @@ impl Desk {
                     let mut lines = vec![
                         format!("Frame Finger Tuning {}", env!("CARGO_PKG_VERSION")),
                         format!(
-                            "SteamVR {} | driver={} paired={} sync={} hands={} rate={}",
-                            self.version
-                                .0
-                                .split_whitespace()
-                                .last()
-                                .filter(|v| v.split('.').count() == 3
-                                    && v.split('.').all(|n| !n.is_empty()
-                                        && n.len() <= 3
-                                        && n.bytes().all(|b| b.is_ascii_digit())))
-                                .unwrap_or("unknown"),
+                            "SteamVR {} | driver={} paired={} sync={} received={} submitted={} relay_hz={}",
+                            logged_steamvr_version(),
                             self.monitor.driver,
                             self.monitor.paired,
                             self.monitor.enabled,
+                            self.monitor.received,
                             self.monitor.hands,
                             self.monitor.hz.unwrap_or(0.)
                         ),
@@ -1100,6 +1200,7 @@ impl eframe::App for Desk {
                         ui,
                         match act {
                             "forget"=>"仅删除当前地址保存在 Windows 中的 SSH 凭据。",
+                            "pc_remove"=>"仅卸载电脑驱动与同步程序。同步会停止，保留本机配对、登录凭据和头显校准。",
                             "frame_remove"=>"将移除头显驱动并重启头显 SteamVR，串流会中断。仅保留本项目校准，清除上游旧配置。",
                             _=>"将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",
                         },
@@ -1145,8 +1246,11 @@ impl eframe::App for Desk {
 pub fn open(args: &[String]) -> io::Result<()> {
     let preview = args.get(2).map(PathBuf::from);
     let demo_saved = preview.is_some() && args.get(5).is_some_and(|x| x == "saved");
-    let demo_hits =
-        demo_saved || (preview.is_some() && args.get(5).is_some_and(|x| x == "results"));
+    let demo_hits = demo_saved
+        || (preview.is_some()
+            && args
+                .get(5)
+                .is_some_and(|x| matches!(x.as_str(), "results" | "update")));
     if preview.is_some() {
         language::init(args.get(4).map(|v| v.as_str()).unwrap_or("zh"));
     } else {
@@ -1157,7 +1261,8 @@ pub fn open(args: &[String]) -> io::Result<()> {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0)
         .min(2);
-    let (mut m, v, addr) = if preview.is_some() {
+    let mut legacy = LegacyCounters::default();
+    let (mut m, addr) = if preview.is_some() {
         (
             Monitor {
                 installed: true,
@@ -1167,11 +1272,11 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 driver: true,
                 paired: true,
                 hands: 3,
+                received: 3,
                 hz: Some(99.9),
                 mode: 13,
                 issue: String::new(),
             },
-            ("2.19.7".into(), "已验证".into()),
             if demo_hits {
                 "192.168.1.20".into()
             } else {
@@ -1179,7 +1284,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
             },
         )
     } else {
-        (Monitor::read(&pc_dir()?), version(), String::new())
+        (Monitor::read(&pc_dir()?, &mut legacy), String::new())
     };
     if preview.is_some() && args.get(5).is_some_and(|x| x == "first") {
         m = Monitor {
@@ -1188,8 +1293,18 @@ pub fn open(args: &[String]) -> io::Result<()> {
         };
     }
     let demo_log = preview.is_some() && page == 2;
+    let mut pc_cache = pc_manage::Cache::default();
+    let pc_state = if preview.is_none() {
+        pc_cache.read(&pc_dir()?, m.running)
+    } else if !m.driver {
+        pc_manage::State::Missing
+    } else if args.get(5).is_some_and(|x| x == "update") {
+        pc_manage::State::Update
+    } else {
+        pc_manage::State::Current
+    };
     let mut viewport = e::ViewportBuilder::default()
-        .with_inner_size([848., 765.])
+        .with_inner_size([848., if language::code() == "ja" { 910. } else { 855. }])
         .with_min_inner_size([760., 610.]);
     if preview.is_some() {
         viewport = viewport.with_position([-2400., -1500.]).with_active(false);
@@ -1232,7 +1347,10 @@ pub fn open(args: &[String]) -> io::Result<()> {
                     None
                 },
                 monitor: m,
-                version: v,
+                legacy,
+                pc_cache,
+                pc_state,
+                local_busy: false,
                 next: Instant::now(),
                 notice: None,
                 busy: None,
@@ -1277,7 +1395,49 @@ mod tests {
         m.running = true;
         assert_eq!(m.prompt().0, "等待串流");
         m.hands = 3;
+        assert_ne!(m.prompt().0, "双手同步中");
+        m.link = true;
         assert_eq!(m.prompt().0, "双手同步中");
+        m.enabled = false;
+        assert_eq!(m.prompt().0, "自动同步已暂停");
+        m.enabled = true;
+        m.hands = 0;
+        m.received = 3;
+        assert_eq!(m.prompt().0, "已收到手骨");
+    }
+    #[test]
+    fn legacy_requires_increasing_counters_and_active_hands() {
+        let t = Instant::now();
+        let mut sample = LegacyCounters::default();
+        let a = "pid=12 ready devices=[1, 2] active=[true, true] submitted=[30, 70]";
+        let b = "pid=12 ready devices=[1, 2] active=[true, true] submitted=[35, 78]";
+        assert_eq!(sample.read(a, true, t), (3, 0));
+        assert_eq!(sample.read(b, true, t + Duration::from_millis(800)), (3, 3));
+        assert_eq!(sample.read(b, true, t + Duration::from_secs(3)), (3, 0));
+        assert_eq!(
+            sample.read(
+                &b.replace("35, 78", "39, 78"),
+                true,
+                t + Duration::from_secs(4)
+            ),
+            (3, 1)
+        );
+        assert_eq!(
+            sample.read(&b.replace("12", "18"), true, t + Duration::from_secs(5)),
+            (3, 0)
+        );
+        assert_eq!(sample.read(a, false, t + Duration::from_secs(6)), (0, 0));
+    }
+    #[test]
+    fn submission_requires_fresh_driver_success() {
+        assert_eq!(
+            submission_state("active=[true, true] submitted=[0, 0]", true),
+            (0, 0)
+        );
+        assert_eq!(submission_state("received=3 synced=0", true), (3, 0));
+        assert_eq!(submission_state("received=1 synced=3", true), (1, 1));
+        assert_eq!(submission_state("received=3 synced=3", false), (0, 0));
+        assert_eq!(submission_state("received=3 synced=3", true), (3, 3));
     }
     #[test]
     fn address_tiles_select_exactly_one() {

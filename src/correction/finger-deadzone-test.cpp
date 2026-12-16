@@ -5,6 +5,10 @@
 #include <limits>
 using namespace frame_correction;
 int main(){
+    assert(std::abs(frame_correction::manualThreshold(.8,.5)-.45)<1e-6);
+    assert(std::abs(frame_correction::fullTouchEndpoint(.8,.5)-.85)<1e-6);
+    assert(frame_correction::manualThreshold(-.01,.5)==0.);
+
  FingerDeadzone leftPinky,rightPinky;
  DeadzoneSettings s;s.enabled=true;s.manual=.6;
  assert(leftPinky.map(.5,s)==0);assert(std::abs(leftPinky.map(.8,s)-.5)<1e-9);

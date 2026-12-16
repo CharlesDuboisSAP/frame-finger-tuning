@@ -1,11 +1,7 @@
 #![windows_subsystem = "windows"]
-#[path = "../src/curl/compat.rs"]
-#[allow(dead_code)]
-mod compat;
 mod interpolate;
 mod pairing;
-// SteamVR starts this receiver only. Compatibility notices stay in driver
-// status and in the manually opened control panel, never in a modal window.
+// SteamVR starts this receiver without opening the control panel.
 use pairing::{dir, load};
 use std::{
     fs,
@@ -184,6 +180,7 @@ fn run(root: &Path) -> io::Result<()> {
         let mut candidates = endpoints(&v, tries % 5 == 4)?;
         if let Some(a) = preferred {
             if candidates.first() != Some(&a) {
+                candidates.retain(|addr| *addr != a);
                 candidates.insert(0, a)
             }
         }

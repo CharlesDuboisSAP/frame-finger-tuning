@@ -58,19 +58,23 @@ pub extern "C" fn framecurl_sample(h: u64, v: f32) {
         }
     }
 }
+pub fn clear_device(id: u32) {
+    let Some(bank) = BANK.get(id as usize) else {
+        return;
+    };
+    for ch in bank {
+        ch.handle.store(0, Release);
+        ch.value.store(u32::MAX, Relaxed);
+        ch.levels.store(0, Relaxed);
+    }
+    for v in &WINDOWS[id as usize] {
+        v.store(0, Release);
+    }
+}
 pub fn reset() {
     framecurl_compensation(false);
-    for a in &WINDOWS {
-        for v in a {
-            v.store(0, Release)
-        }
-    }
-    for bank in &BANK {
-        for ch in bank {
-            ch.handle.store(0, Release);
-            ch.value.store(u32::MAX, Relaxed);
-            ch.levels.store(0, Relaxed);
-        }
+    for id in 0..64 {
+        clear_device(id);
     }
 }
 pub fn read(id: usize) -> [Option<f32>; N] {

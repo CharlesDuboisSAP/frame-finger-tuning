@@ -52,15 +52,17 @@ int main() {
     assert(provider && error == vr::VRInitError_None);
     Context context;
     assert(provider->Init(&context) == vr::VRInitError_None);
+#ifndef FRAME_COMPAT_OBSERVATION_UI
     assert(count("unknown layout/owner; audit inactive; correction OFF") == 1);
-    assert(count("FrameCompat: layout not known; read-only structural audit scheduled") == 1);
+#endif
+    assert(count("FrameCompat: checking input route and waiting for controllers") == 1);
     assert(count("capable but DISARMED") == 0);  // known-only arming message never appears
     for (int i = 0; i < 30; ++i) {  // spans several 1 s ticks
         provider->RunFrame();
         struct timespec pause{0, 50 * 1000 * 1000}; nanosleep(&pause, nullptr);
     }
-    if (count("FrameCompat: unknown_build") != 1) for (auto& l : logs) std::puts(l.c_str());
-    assert(count("FrameCompat: unknown_build verdict=rejected reason=self_not_server") == 1);
+    if (count("FrameCompat: input_route") != 1) for (auto& l : logs) std::puts(l.c_str());
+    assert(count("FrameCompat: input_route verdict=rejected reason=self_not_server") == 1);
     assert(count("; classifier read-only; no hooks; correction OFF") == 1);
     assert(count("FrameScalarOffProbe: attached") == 0 && count("FrameFingerBeta:") == 0 && count("FrameScalarAudit: snapshot") == 0);
     assert(inputTable[3] == reinterpret_cast<void*>(&slot3) && calls == 0);  // table untouched, nothing called
@@ -73,7 +75,7 @@ int main() {
     // A second Init (new session) audits again from scratch.
     assert(provider->Init(&context) == vr::VRInitError_None);
     for (int i = 0; i < 3; ++i) provider->RunFrame();
-    assert(count("FrameCompat: unknown_build") == 2);
+    assert(count("FrameCompat: input_route") == 2);
     provider->Cleanup();
     std::puts("PASS release driver with structural audit on an unknown build: one read-only verdict, table untouched, nothing armed, no census before structural pass");
 }

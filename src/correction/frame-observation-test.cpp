@@ -5,6 +5,19 @@ using namespace frame_observation;
 
 int main() {
     const Handles inputs{1,2,3,4,5,6,7,8};
+    Trial solo;
+    const Handles left{1,2,3,4,0,0,0,0},right{0,0,0,0,5,6,7,8};
+    assert(!solo.start(true,true,1,{},100));
+    assert(!solo.start(true,true,1,{1,2,3,0,0,0,0,0},100));
+    assert(solo.start(true,true,1,left,101));
+    solo.sample(1,10,.3f,0,102);
+    assert(solo.activate(true,1,left,103));
+    assert(solo.check(1,inputs,104)&&solo.allows(1,10,.3f));
+    assert(!solo.allows(5,20,.3f));
+    solo.sample(5,20,.4f,0,105);
+    assert(solo.check(1,right,106)&&solo.allows(5,20,.3f)&&!solo.allows(1,10,.3f));
+    assert(solo.check(1,inputs,107)&&!solo.allows(1,10,.3f));
+    assert(!solo.check(1,{},108));
     Trial trial;
     assert(!trial.start(false,true,1,inputs,100));
     assert(!trial.start(true,false,1,inputs,100));

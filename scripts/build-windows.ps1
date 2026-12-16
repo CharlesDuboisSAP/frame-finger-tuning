@@ -45,6 +45,11 @@ try {
         Confirm-FrameBuildStep 'Skeleton test build'
         & $test
         Confirm-FrameBuildStep 'Skeleton tests'
+        $pcTest = Join-Path $dist 'pc-driver-tests.exe'
+        rustc --edition 2021 --test src/curl/pc.rs -o "$pcTest"
+        Confirm-FrameBuildStep 'PC driver test build'
+        & $pcTest
+        Confirm-FrameBuildStep 'PC driver tests'
     }
     $launcher = Join-Path $dist 'FrameFingerTuning.exe'
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/FrameFingerTuning.exe') -Destination $launcher -Force

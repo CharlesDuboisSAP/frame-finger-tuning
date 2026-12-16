@@ -1,8 +1,7 @@
 //! PC companion for Steam Link. Operates only as a vrpathreg OpenVR driver.
-mod compat;
+mod controller;
 #[allow(dead_code)]
 mod filter;
-static VERIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use filter::{valid, Bone, Hand};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -29,22 +28,6 @@ struct Input005 {
     update_skeleton: AtomicUsize,
 }
 #[repr(C)]
-struct Props {
-    read: unsafe extern "C" fn(P, u64, *mut Read, u32) -> i32,
-    write: usize,
-    err: usize,
-    container: unsafe extern "C" fn(P, u32) -> u64,
-}
-#[repr(C)]
-struct Read {
-    key: i32,
-    buf: P,
-    size: u32,
-    tag: u32,
-    needed: u32,
-    err: i32,
-}
-#[repr(C)]
 struct Context {
     get: unsafe extern "C" fn(P, S, *mut i32) -> P,
 }
@@ -63,22 +46,6 @@ struct Provider {
 unsafe fn table<'a, T>(p: P) -> &'a T {
     &**p.cast::<*const T>()
 }
-unsafe fn name_matches(props: P, container: u64, key: i32, expected: &[u8]) -> bool {
-    let mut buf = [0u8; 96];
-    let mut r = Read {
-        key,
-        buf: buf.as_mut_ptr().cast(),
-        size: 96,
-        tag: 5,
-        needed: 0,
-        err: -1,
-    };
-    (table::<Props>(props).read)(props, container, &mut r, 1) == 0
-        && r.err == 0
-        && r.tag == 5
-        && buf.starts_with(expected)
-}
-
 use std::net::UdpSocket;
 #[link(name = "kernel32")]
 extern "system" {
@@ -98,77 +65,13 @@ struct Page {
     access: u32,
     kind: u32,
 }
-#[link(name = "bcrypt")]
-extern "system" {
-    fn BCryptOpenAlgorithmProvider(
-        p: *mut P,
-        name: *const u16,
-        impl_name: *const u16,
-        flags: u32,
-    ) -> i32;
-    fn BCryptHash(
-        p: P,
-        key: P,
-        keylen: u32,
-        bytes: *const u8,
-        size: u32,
-        digest: *mut u8,
-        n: u32,
-    ) -> i32;
-    fn BCryptCloseAlgorithmProvider(p: P, flags: u32) -> i32;
-}
-fn hash(p: &std::path::Path) -> String {
-    let Ok(data) = fs::read(p) else {
-        return String::new();
-    };
-    unsafe {
-        let mut alg = ptr::null_mut();
-        let name: Vec<u16> = "SHA256\0".encode_utf16().collect();
-        if BCryptOpenAlgorithmProvider(&mut alg, name.as_ptr(), ptr::null(), 0) != 0 {
-            return String::new();
-        }
-        let mut digest = [0u8; 32];
-        let rc = BCryptHash(
-            alg,
-            ptr::null_mut(),
-            0,
-            data.as_ptr(),
-            data.len() as u32,
-            digest.as_mut_ptr(),
-            32,
-        );
-        BCryptCloseAlgorithmProvider(alg, 0);
-        if rc != 0 {
-            return String::new();
-        }
-        digest.iter().map(|v| format!("{v:02x}")).collect()
-    }
-}
-fn supported() -> bool {
-    let Ok(server) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(root) = server.ancestors().nth(3) else {
-        return false;
-    };
-    compat::verified(
-        &hash(&server),
-        &hash(&root.join("drivers/vrlink/bin/win64/driver_vrlink.dll")),
-        false,
-    )
-}
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("FrameCurlLink")
 }
 fn report(s: &str) {
-    let warn = if VERIFIED.load(Relaxed) {
-        String::new()
-    } else {
-        compat::warning()
-    };
     let _ = fs::write(
         dir().join("status.txt"),
-        format!("pid={} {s} {warn}\n", std::process::id()),
+        format!("pid={} {s}\n", std::process::id()),
     );
 }
 static PREV: OnceLock<Update> = OnceLock::new();
@@ -190,6 +93,7 @@ struct Stream {
     packets: u64,
     mode: u8,
     flags: u8,
+    previous: [u64; 2],
 }
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
 unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
@@ -289,7 +193,6 @@ unsafe fn connect(api: &Input005, attach: bool) -> bool {
     ok
 }
 unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
-    VERIFIED.store(supported(), Release);
     if ctx.is_null() {
         report("missing-context");
         return 0;
@@ -333,6 +236,7 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
             packets: 0,
             mode: 0,
             flags: 0,
+            previous: COUNT.each_ref().map(|v| v.load(Relaxed)),
         });
     }
     let _ = fs::write(dir().join("port.txt"), addr.port().to_string());
@@ -385,29 +289,29 @@ unsafe extern "C" fn frame(_: P) {
     if p.is_null() {
         return;
     }
-    let mut ids = [64; 2];
-    for i in 1..64 {
-        let c = (table::<Props>(p).container)(p, i);
-        if c == 0 || !name_matches(p, c, 7000, b"frame_controller\0") {
-            continue;
-        }
-        if name_matches(p, c, 1001, b"Roy_Left\0") {
-            ids[0] = i
-        }
-        if name_matches(p, c, 1001, b"Roy_Right\0") {
-            ids[1] = i
-        }
-    }
+    let ids = controller::ids(p);
+    let counts = COUNT.each_ref().map(|v| v.load(Relaxed));
+    let mut submitted = 0u8;
     for j in 0..2 {
-        IDS[j].store(ids[j], Release);
+        let previous_id = IDS[j].swap(ids[j], AcqRel);
+        if previous_id != ids[j] {
+            if let Ok(mut pose) = POSE[j].try_lock() {
+                *pose = None;
+            }
+        } else if ids[j] < 64 && counts[j] != s.previous[j] {
+            submitted |= 1 << j;
+        }
     }
+    s.previous = counts;
     let active = POSE.each_ref().map(|x| {
         x.try_lock().ok().is_some_and(|p| {
             p.as_ref()
                 .is_some_and(|t| t.when.elapsed().as_millis() < 110)
         })
     });
-    report(&format!("ready devices={ids:?} active={active:?} packets={} mode={} hands={} seen={} id={} submitted={:?}",s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),COUNT.each_ref().map(|x|x.load(Relaxed))));
+    let received = (active[0] as u8) | ((active[1] as u8) << 1);
+    let synced = received & submitted;
+    report(&format!("ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?}",s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed)));
 }
 unsafe extern "C" fn cleanup(_: P) {
     PROPS.store(0, Release);

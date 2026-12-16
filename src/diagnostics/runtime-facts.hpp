@@ -9,6 +9,7 @@
 #include "frame-runtime-profile.hpp"
 #include "self-memory-reader.hpp"
 #include <utility>
+#include <sys/stat.h>
 #include <cstdio>
 #include <string>
 #include <unistd.h>
@@ -69,6 +70,9 @@ inline Hashes hashRuntime() {
 // Fills everything except hashes and the census.
 inline void readStructure(void* input, frame_compat_check::Facts& f) {
     using namespace frame_compat_check;
+    struct stat running{}, server{};
+    f.serverProcess = stat("/proc/self/exe", &running) == 0 && stat(serverPath, &server) == 0
+        && running.st_dev == server.st_dev && running.st_ino == server.st_ino;
     f.interfaceFound = input != nullptr;
     f.object = reinterpret_cast<uint64_t>(input);
     f.maps = readSelfMaps();

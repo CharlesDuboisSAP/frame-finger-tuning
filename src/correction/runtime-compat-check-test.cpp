@@ -36,7 +36,7 @@ static std::vector<Mapping> image() {
 static void putBranch(Facts& f, uint32_t instruction) { std::memcpy(f.stub.data() + 12, &instruction, 4); }
 
 static Facts knownFacts() {
-    Facts f;
+    Facts f; f.serverProcess = true;
     f.interfaceFound = true;
     f.selfSha256 = f.serverSha256 = knownServer; f.cvSha256 = knownCv;
     f.object = Heap + 0x100;
@@ -131,6 +131,24 @@ static void knownPath() {
 }
 
 static void structuralPath() {
+    auto live = unknownFacts();
+    live.serverProcess = true;
+    live.selfSha256.clear(); live.serverSha256.clear(); live.cvSha256.clear();
+    assert(classifyInputs(live).verdict == Verdict::StructurallyCompatible);
+    live.serverSha256 = knownServer; live.cvSha256 = knownCv;
+    assert(classifyInputs(live).verdict == Verdict::StructurallyCompatible);
+    live.serverProcess = false;
+    assert(classifyInputs(live).reason == Reason::SelfNotServer);
+    live.serverProcess = true; live.fingerCounts[0] = 0;
+    assert(classifyInputs(live).reason == Reason::FingerMissing);
+    for(int i=0;i<4;++i)live.fingerCounts[i]=0;
+    assert(classifyInputs(live).verdict==Verdict::StructurallyCompatible);
+    live.fingerCounts.fill(0);
+    assert(classifyInputs(live).reason==Reason::FingerMissing);
+    for(int i=0;i<4;++i)live.fingerCounts[i]=1;
+    assert(classifyInputs(live).verdict==Verdict::StructurallyCompatible);
+    live.fingerCounts[0]=2;
+    assert(classifyInputs(live).reason==Reason::FingerDuplicate);
     auto r = run(unknownFacts());
     assert(r.verdict == Verdict::StructurallyCompatible && r.reason == Reason::None && r.profile == -1);
     auto f = unknownFacts();

@@ -2,19 +2,19 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v0.5.4](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.4/FrameFingerTuning-0.5.4.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v0.5.7](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 0.5.4 更新
+## 0.5.7 更新
 
-- 安装不再比对 SteamVR 或头显系统版本。启动后仍检查实际接口、面板和手骨连接。
-- 选择「一键安装」后，若 PC 和头显与当前安装包相符，驱动注册、自启和配对也齐全，就跳过安装和重启。无需联网检查 GitHub。
-- 安装程序识别 frame-finger-correction 和 frame-finger-tuning 共用的标准目录。旧版或残留文件会先移出，再安装新版。保留本项目的个人校准，不导入上游旧版配置。写入或注册失败时尝试恢复旧文件。成功安装后不保留旧驱动。
-- 卸载时仅保留本项目的校准。直接卸载两个上游插件会清除其旧设置。安装来源无法确认时使用全新配置。
-- 遇到问题请打开「执行日志」并复制。日志列出 PC 和头显命令、退出码及耗时，省略原始终端输出、IP 和凭据。查询命令可能正常返回非零退出码，例如没有串流时 pgrep 返回 1。
+- 首页新增 **仅管理电脑 → 安装 / 更新**，无需连接头显即可更新电脑驱动和同步程序。电脑 SteamVR 运行时，更新后重启即可。此区域的「卸载驱动」会停止同步，保留配对和头显校准。
+- 修复旧电脑驱动仍在运行时，游戏内手骨正常但面板不刷新的问题。面板按每只手成功提交的记录显示同步状态，频率表示同步程序的发送速度。
+- 修复左右手型号名称不同时右手无法识别的问题，改进头显升级失败后的恢复流程。
+
+Windows 程序内置的头显驱动为 **0.5.6**，查询时显示该版本属于正常情况。首次配对或需要更新头显同步服务时，请使用「驱动安装与配对」下的 **一键安装**。损坏或来源不明的设置会单独备份到头显的 `~/.local/share/frame-finger-recovery-*`。
 
 ## 第一次使用
 
@@ -50,7 +50,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 ## 兼容性与恢复
 
-[构建清单](compatibility.tsv) 已核验 SteamVR **2.19.7**，其他部分 2.19.x 版本有用户反馈可用。未知构建会提示并继续校验。应用依赖部分内部接口，SteamVR 更新后可能失效。仅以按键判断手势的游戏或部分模型可能看不到相同动作。
+程序直接使用可用的 OpenVR 接口并检查手柄实时输入，不比对 SteamVR 或头显系统版本。复制执行日志时会附上最近一次运行的 SteamVR 版本号，供排查使用。内部接口变化可能影响追踪。仅通过按键判断手势的游戏或部分模型可能显示不同的手势。
 
 - 没有数据时请唤醒手柄、收起面板、确认同步已启用。反馈问题可复制「执行日志」摘要，说明版本、模式和复现步骤。不要上传原始日志、密码或配对文件。
 - 「一键禁用」保留配对和校准，「一键启用」恢复使用。「一键卸载」移除双端驱动注册、本机配对及所选地址凭据，仅保留本项目的头显校准。头显 SteamVR 会重启，电脑 SteamVR 如在运行也需重启。卸载头显驱动会影响连接该设备的其他电脑。
@@ -65,7 +65,5 @@ Windows x64 需要 Rust MSVC、Visual Studio C++ 构建工具和 Windows SDK。�
 cargo fetch --locked
 .\scripts\build-windows.ps1 -HeadsetPackage .\FrameFingerTuning-ARM64.tar.gz
 ```
-
-**0.5.4 测试情况**　46 项 Rust 测试和 20 项 Python 测试通过。分别模拟从 0.5.1、0.5.2 和 0.5.3 升级，8 个校准和设置文件的哈希均保持一致。本版迁移与重启流程尚未在头显实机上验证。
 
 [MIT 许可](LICENSE) · [项目来源](NOTICE.md) · [OpenVR 许可](third_party/openvr-driver/LICENSE) · [第三方声明](scripts/THIRD-PARTY-NOTICES.txt)

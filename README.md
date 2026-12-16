@@ -2,19 +2,19 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v0.5.4 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.4/FrameFingerTuning-0.5.4.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Download v0.5.7 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## What's new in 0.5.4
+## What's new in 0.5.7
 
-- Setup no longer compares SteamVR or headset OS versions. Runtime interface and startup checks remain in place.
-- Install / update skips installation and restart when both sides match the bundled build and driver registration, auto-launch and pairing are intact. This check works offline.
-- Setup replaces old or partial installations in the standard location shared by frame-finger-correction and frame-finger-tuning. It keeps personal calibration from this fork and discards upstream settings. If staging or registration fails, it attempts to restore the previous files. After a successful installation the old driver is removed.
-- Uninstall retains calibration only for this fork. Removing either upstream plugin clears its settings. Unrecognized installations start with fresh settings.
-- Copy the Activity log for troubleshooting. It includes PC and headset operations, exit codes and timings. It excludes raw shell output, addresses and credentials. Some checks normally return a nonzero code, such as pgrep returning 1 when no stream is running.
+- Use **PC only → Install / update** to update the Windows driver and sync app without connecting to the headset. Restart PC SteamVR afterward if it was running. **PC only → Uninstall** stops sync and keeps pairing and headset calibration.
+- Fixed the status panel when older PC drivers are still running. The panel checks each hand’s successful submissions. The rate shows relay output.
+- Fixed right-hand tracking with mixed controller names and improved recovery after a failed headset update.
+
+The Windows app includes headset driver **0.5.6**. This is the expected version. For first-time pairing or to update the headset relay, use **Install / update** under **Drivers and pairing**. Damaged or unrecognized settings are stored separately in `~/.local/share/frame-finger-recovery-*` on the headset.
 
 ## Install once
 
@@ -50,7 +50,7 @@ Test a slow half-curl, then lift the thumb and move it between the rest, stick a
 
 ## Compatibility and recovery
 
-SteamVR **2.19.7** is the build recorded in [compatibility.tsv](compatibility.tsv). Users have reported success on other 2.19.x builds. Unknown builds show a warning and still run compatibility checks. This project uses internal runtime interfaces, so a SteamVR update can break it. Games must use the supported skeletal input range. Button-only gestures and some avatar bindings may look different.
+The app uses the available OpenVR interfaces and checks the live controller input. It does not compare SteamVR or headset OS versions. The activity log includes the last reported SteamVR version when copied. Updates to internal interfaces may affect tracking. Games that use button gestures or custom avatar bindings may show different hand poses.
 
 - **No hand data?** Wake both controllers, hide the dashboards and check that sync is enabled. In **Activity log**, copy the session summary when reporting a problem. Include SteamVR versions, mode and steps to reproduce. Keep private logs and credentials out of issues.
 - **Disable / Enable** keeps pairing and calibration. **Uninstall** removes driver registrations, this PC's pairing and the selected saved login, retaining only this fork’s calibration. It restarts headset SteamVR. Restart PC SteamVR if it was running. Removing the headset driver affects every PC using it.
@@ -67,7 +67,5 @@ cargo fetch --locked
 ```
 
 The build runs tests and checks the embedded archive. Find the EXE under `build/windows/`. The older bootstrap script targets an upstream release. Use the build scripts above for this fork.
-
-**Testing for 0.5.4** 46 Rust tests and 20 Python tests passed. Simulated upgrades from 0.5.1, 0.5.2 and 0.5.3 preserved all eight calibration and settings files. Migration and restart on a physical headset have not been verified for this release.
 
 [MIT license](LICENSE) · [Attribution](NOTICE.md) · [OpenVR license](third_party/openvr-driver/LICENSE) · [Third-party notices](scripts/THIRD-PARTY-NOTICES.txt)

@@ -60,7 +60,7 @@ try:
   active=func(9,H,P,U)
   update=func(4,P,U,U)
   bones=func(bones_slot,H,I,I,P,U)
-  tick=0;mode=0
+  tick=0;mode=0;present=0
   sys.stdout.buffer.write(b'FrameCurl-1\n')
   sys.stdout.buffer.flush()
   while True:
@@ -69,6 +69,8 @@ try:
     tick=now+.12
     try:
      ok,l,r,m=map(int,(root/'thumb.txt').read_text().split())
+     status=(root/'curl-status.txt').read_text().split()
+     present=int(next((v[6:] for v in status if v.startswith('hands=')),'3'))
      mode=m if ok and 0<=time.time()-(root/'thumb.txt').stat().st_mtime<1.6 else 0
     except (OSError,ValueError):mode=0
    flags=0
@@ -76,6 +78,7 @@ try:
    b=(Bone*31)()
    if mode and update(byref(aset),sizeof(aset),1)==0:
     for j,h in enumerate(hands):
+     if not present&(1<<j):continue
      status=Active()
      if active(h,byref(status),sizeof(status))==0 and status.active and bones(h,1,1,[a,b][j],31)==0:flags|=1<<j
    sys.stdout.buffer.write(struct.pack('<4sBBH',b'FC01',mode,flags,0)+bytes(a)+bytes(b))

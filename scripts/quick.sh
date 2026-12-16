@@ -24,6 +24,7 @@ rollback)
 install)
   echo '正在准备左右手参考姿态并清理旧驱动…'
   systemctl --user is-active --quiet steamvr.service || { echo '请先启动 SteamVR。';exit 1; }
+  if [ "${2:-later}" = restart ]; then python3 -B manage-head.py local-restart || { code=$?; [ "$code" = 10 ] && exit 0; exit "$code"; }; exit 0; fi
   python3 -B manage-head.py local-install || { code=$?; [ "$code" = 10 ] && exit 0; exit "$code"; };;
 *) echo 'install | off | status | rollback';exit 2;;
 esac

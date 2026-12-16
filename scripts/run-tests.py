@@ -74,6 +74,11 @@ def run_cpp(path, args, build):
 
 
 def run_py(path, args):
+    if path.name == 'test-manage-head.py':
+        if not args.bootstrap_archive:
+            return 'SKIP', 'needs --bootstrap-archive with the headset bundle\n', 0.0
+        code, out, spent = run([sys.executable, '-B', str(path), str(Path(args.bootstrap_archive).resolve())], args.timeout)
+        return ('PASS' if code == 0 else 'FAIL'), out, spent
     code, out, spent = run([sys.executable, '-m', 'unittest', '-q', path.stem], args.timeout,
                            cwd=str(path.parent))
     # A file without unittest cases is a plain script; run it directly.

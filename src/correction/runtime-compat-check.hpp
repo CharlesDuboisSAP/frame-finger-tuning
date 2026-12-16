@@ -116,6 +116,7 @@ struct Profile {
 
 struct Facts {
     bool interfaceFound = false;
+    bool serverProcess = false; // identity of the running executable, independent of its build
     std::string selfSha256, serverSha256, cvSha256;  // sha256sum of /proc/self/exe, vrserver, driver_cv
     uint64_t object = 0;                              // live IVRDriverInput_005 object
     bool tableRead = false; uint64_t table = 0;       // *(object)
@@ -190,7 +191,7 @@ inline bool sha256Text(const std::string& s) {
 // Structural checks shared by both paths. Returns the first failure.
 inline Reason structuralCheck(const Facts& f, Result& out) {
     if (!f.interfaceFound || !f.object) return Reason::InterfaceMissing;
-    if (!sha256Text(f.selfSha256) || f.selfSha256 != f.serverSha256) return Reason::SelfNotServer;
+    if (!f.serverProcess) return Reason::SelfNotServer;
     if (!f.tableRead || !f.table) return Reason::TableUnreadable;
     if (f.table % 8) return Reason::TableMisaligned;
     const auto* tableMap = findMapping(f.maps, f.table, 8 * slotCount);
@@ -232,6 +233,24 @@ inline Reason censusCheck(const Facts& f, Result& out) {
     return Reason::None;
 }
 
+// A sleeping controller contributes no rows. A partially bound hand or
+// duplicate input remains invalid. Keep historical profile tests unchanged.
+inline Reason liveCensus(const Facts& f,Result& out){
+    const auto reason=censusCheck(f,out);
+    if(reason==Reason::FingerMissing && (out.fingersMissing==0x0f || out.fingersMissing==0xf0))
+        return Reason::None;
+    return reason;
+}
+
+// All release builds use the same live interface and controller checks.
+inline Result classifyInputs(const Facts& f) {
+    Result out;
+    out.structural = structuralCheck(f, out);
+    out.reason = out.structural == Reason::None ? liveCensus(f, out) : out.structural;
+    out.verdict = out.reason == Reason::None ? Verdict::StructurallyCompatible : Verdict::Rejected;
+    return out;
+}
+
 // The v0.1.0 gate, unchanged in substance: exact server+cv hashes, self is the
 // server, slot entries at the profile RVAs from the server's load base, table at
 // the profile RVA, exact 16-byte fingerprint, slot page r--p, backend non-null.
@@ -259,7 +278,9 @@ inline Reason knownCheck(const Facts& f, const Profile& p) {
 template <size_t N>
 inline Result classify(const Facts& f, const std::array<Profile, N>& profiles) {
     Result out;
-    out.structural = structuralCheck(f, out);
+    // Historical profile diagnostics only.
+    out.structural = sha256Text(f.selfSha256) && f.selfSha256 == f.serverSha256
+        ? structuralCheck(f, out) : Reason::SelfNotServer;
     for (size_t i = 0; i < N; ++i) {
         if (f.serverSha256 != profiles[i].serverSha256 || f.cvSha256 != profiles[i].cvSha256) continue;
         // A shipped hash pair decides the outcome: never fall back to the

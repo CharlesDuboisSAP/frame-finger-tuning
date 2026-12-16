@@ -7,6 +7,10 @@ inline constexpr double minimumTouchDeadzone=.01;
 inline double fullTouchEndpoint(double cutoff,double fullTouch){
     return std::min(1.,std::max(fullTouch,cutoff+.05));
 }
+// The manual editor always leaves a usable interval below the saved maximum.
+inline double manualThreshold(double requested,double fullTouch){
+    return std::clamp(requested,0.,std::min(.90,fullTouch-.05));
+}
 inline double mapTouchRange(double input,double cutoff,double fullTouch){
     const double end=fullTouchEndpoint(cutoff,fullTouch);
     return std::clamp((input-cutoff)/(end-cutoff),0.,1.);

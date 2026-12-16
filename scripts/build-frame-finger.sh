@@ -9,7 +9,7 @@ if [ "${FRAME_CURL:-0}" = 1 ]; then
   if [ ! -f build/libframecurl.a ] || [ "${CURL_CROSS:-0}" != 1 ]; then
     rustc --edition 2021 --crate-type staticlib -C panic=abort -C opt-level=3 -C relocation-model=pic -C codegen-units=1 src/curl/lib.rs -o build/libframecurl.a
   fi
-  curl_libs="build/libframecurl.a -lcrypto -lm -Wl,-z,defs -Wl,--exclude-libs,ALL"
+  curl_libs="build/libframecurl.a -lm -Wl,-z,defs -Wl,--exclude-libs,ALL"
 fi
 sdk=${STEAMVR_ROOT:-/opt/steamvr}
 headers=${OPENVR_HEADERS:-$sdk/tools/hellovr_vulkan_linux/src/openvr/headers}
@@ -37,8 +37,7 @@ elif [ "${FRAME_FINGER_RUNTIME:-legacy}" != legacy ]; then
   exit 2
 fi
 audit_flag=
-# Opt-in until verified on device: read-only structural audit of unknown
-# SteamVR builds plus a diagnostic classifier line on known builds.
+# The release checks the live controller input route on every SteamVR build.
 if [ "${FRAME_COMPAT_STRUCTURAL_AUDIT:-0}" = 1 ]; then audit_flag=-DFRAME_COMPAT_STRUCTURAL_AUDIT; fi
 g++ $curl_flags $release_flag $runtime_flag $audit_flag $compat_ui_flag -std=c++17 -O2 -Wall -Wextra -Werror -pthread -fPIC -shared \
   -DFRAME_SCALAR_ALL_FINGERS_BETA -DFRAME_SCALAR_CONTINUOUS_SHADOW \

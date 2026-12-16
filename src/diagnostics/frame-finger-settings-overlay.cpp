@@ -93,7 +93,6 @@ std::string localized(std::string_view label){
         {"STEAMVR AUTO-START: ON",cj("随 SteamVR 启动：开","SteamVR と同時に起動 · オン")},
         {"STEAMVR AUTO-START: OFF",cj("随 SteamVR 启动：关","SteamVR と同時に起動 · オフ")},
         {"Restart Frame to load the installed driver",cj("请重启头显以加载驱动","ヘッドセットを再起動してください")},
-        {"SteamVR update detected: correction unavailable",cj("当前 SteamVR 版本尚未通过验证，补偿已停止","未確認の SteamVR です。補正を停止しました")},
         {"Correction unavailable: see startup log",cj("补偿不可用，请查看启动日志","補正を使用できません。起動ログを確認してください")},
         {"Native status: DISCONNECTED",cj("补偿状态：未连接","補正 · 未接続")},
         {"Native status: ON",cj("补偿状态：开","補正 · オン")},
@@ -231,7 +230,6 @@ int main(int argc,char** argv){
     if(path.empty()||!std::filesystem::path(path).is_absolute())return 2;
     auto directory=std::filesystem::path(path).parent_path().string();
 #ifdef FRAME_CURL
-    std::string curlWarning;
     int curlMode=0,readyCurl=0,actualMode=0;
     const auto modePath=directory+"/curl-mode.txt";
     {std::ifstream mf(modePath);if(!(mf>>curlMode)||curlMode<0||curlMode>14||(curlMode&3)==3)curlMode=0;}
@@ -574,7 +572,7 @@ int main(int argc,char** argv){
             nextHousekeeping=heartbeatNow+std::chrono::milliseconds(meterVisible?60:250);
             std::ifstream issueFile(directory+"/startup-issue.txt");std::string issue;
             std::getline(issueFile,issue);
-            if(issue!="RESTART_REQUIRED"&&issue!="START_FAILED"&&issue!="UPDATE_REQUIRED")issue.clear();
+            if(issue!="RESTART_REQUIRED"&&issue!="START_FAILED")issue.clear();
             if(issue!=startupIssue){startupIssue=issue;dirty=true;}
 #ifdef FRAME_COMPAT_OBSERVATION_UI
             const auto wall=time(nullptr);
@@ -630,7 +628,9 @@ int main(int argc,char** argv){
                 auto outcome=frame_beta::parseLearnResult(body,pendingLearnId,learnWall);
                 if(outcome!=frame_beta::LearnOutcome::Invalid){
                     pendingLearnId.clear();
-                    message=outcome==frame_beta::LearnOutcome::Applied?(chinese?cj("已应用学习结果。","学習結果を適用しました。"):"Learning applied."):
+                    message=outcome==frame_beta::LearnOutcome::SaveFailed?
+                        (chinese?cj("仅本次生效，写入失败。请检查空间后重新归零。","一時適用のみ。保存できません。空き容量を確認し再調整してください。"):"Applied for this session only. Check free space and retry."):
+                        outcome==frame_beta::LearnOutcome::Applied?(chinese?cj("已应用学习结果。","学習結果を適用しました。"):"Learning applied."):
                         (chinese?cj("输入样本不足，已保留原补偿值。","サンプル不足です。前の値を保持します。"):"Not enough input samples; previous baseline kept.");
                     dirty=true;
                 }else if(!pendingLearnId.empty()&&std::chrono::steady_clock::now()>=learnDeadline){
@@ -901,7 +901,7 @@ int main(int argc,char** argv){
                 const auto priorProfile=profile;
                 if(action>=300&&action<308){
                     auto& entry=profile.fingers[static_cast<unsigned>(action-300)];
-                    entry.threshold=std::round(std::clamp((x-button.x)/button.w,0.,.90)*100.)/100.;
+                    entry.threshold=frame_correction::manualThreshold(std::round((x-button.x)/button.w*100.)/100.,entry.fullTouch);
                     entry.dynamic=false;
                     entry.selected=true;
                 }else
@@ -909,7 +909,24 @@ int main(int argc,char** argv){
                 if(action==100)profile.requested=!profile.requested;
                 else if(action==101){bool saved=frame_settings::saveFile(path,profile);message=saved?"Settings saved. Trial state is shown separately.":"Save failed; previous profile retained.";std::cout<<"SettingsUI: save="<<saved<<'\n'<<std::flush;dirty=true;break;}
                 else if(action==102){running=0;break;}
-                else {auto& entry=profile.fingers[action/4];switch(action%4){case 0:entry.selected=!entry.selected;break;case 1:entry.dynamic=!entry.dynamic;break;case 2:entry.threshold=std::max(0.,entry.threshold-.01);break;case 3:entry.threshold=std::min(.9,entry.threshold+.01);break;}}
+                else {
+                    auto& entry=profile.fingers[action/4];
+                    switch(action%4){
+                    case 0:entry.selected=!entry.selected;break;
+                    case 1:
+                        entry.dynamic=!entry.dynamic;
+                        if(!entry.dynamic)entry.threshold=frame_correction::manualThreshold(entry.threshold,entry.fullTouch);
+                        break;
+                    case 2:case 3:{
+                        double low=entry.threshold;
+#ifdef FRAME_UI_ALL_FINGERS_BETA
+                        if(entry.dynamic && touchSamples[action/4].cutoff>=0)low=touchSamples[action/4].cutoff/1000.;
+#endif
+                        entry.threshold=frame_correction::manualThreshold(low+(action%4==2?-.01:.01),entry.fullTouch);
+                        entry.dynamic=false;entry.selected=true;
+                        break;
+                    }}
+                }
                 ++profileRevision;
 #ifdef FRAME_UI_ALL_FINGERS_BETA
                 batchResult.reset();
@@ -918,7 +935,7 @@ int main(int argc,char** argv){
                 if(!applied||!saved){profile=priorProfile;frame_settings::saveFile(directory+"/beta-live-profile.txt",profile);frame_settings::saveFile(path,profile);++profileRevision;toast(chinese?cj("设置保存失败，请重试。","保存に失敗しました。再試行してください。"):"Save failed. Try again.");}
                 else if(action==100)toast(profile.requested?(chinese?cj("已开启补偿设置，等待手柄就绪。","補正をオンにしました。入力待ちです。"):"Correction enabled. Waiting for input."):(chinese?cj("补偿已关闭，使用原始电容值。","補正をオフにしました。生の静電容量を使用します。"):"Correction off. Raw input selected."));
                 else if(action<32){unsigned j=unsigned(action)/4;const auto& f=profile.fingers[j];
-                    std::string v=action%4==0?(f.selected?(chinese?cj("补偿已启用","補正オン"):"enabled"):(chinese?cj("补偿已停用","補正オフ"):"disabled")):action%4==1?(f.dynamic?(chinese?cj("学习模式","学習モード"):"learning mode"):(chinese?cj("手动模式","手動モード"):"manual mode")):(chinese?cj("死区已保存","不感帯を保存"):"deadzone saved");
+                    std::string v=action%4==0?(f.selected?(chinese?cj("补偿已启用","補正オン"):"enabled"):(chinese?cj("补偿已停用","補正オフ"):"disabled")):action%4==1?(f.dynamic?(chinese?cj("学习模式","学習モード"):"learning mode"):(chinese?cj("手动模式","手動モード"):"manual mode")):(chinese?cj("已保存手动死区","手動の不感帯を保存"):"manual deadzone saved");
                     toast(missName(j/4*5+1+j%4)+"  ·  "+v);}
                 else {toast(chinese?cj("死区已保存。","不感帯を保存しました。"):"Deadzone saved.");}
                 dirty=true;break;
@@ -929,12 +946,6 @@ int main(int argc,char** argv){
         #ifdef FRAME_CURL
         if(std::chrono::steady_clock::now()>=nextThumb){
             nextThumb=std::chrono::steady_clock::now()+std::chrono::milliseconds(180);
-            std::ifstream warningFile(directory+"/version-warning.txt");std::string warning;
-            std::getline(warningFile,warning);
-            if(!warning.empty()&&(!chinese||japanese)){
-                auto version=warning.rfind("：");
-                warning=std::string(japanese?"未確認の SteamVR です。動作確認済みのバージョンは ":"This SteamVR build may be incompatible. Verified versions  ")+(version==std::string::npos?"":warning.substr(version+3));
-            }if(warning!=curlWarning){curlWarning=warning;dirty=true;}
             int ok=0,l=-1,r=-1,v=0,requestedMode=0;
             std::ifstream requestFile(modePath);
             if((requestFile>>requestedMode)&&requestedMode>=0&&requestedMode<=14&&(requestedMode&3)!=3&&requestedMode!=curlMode){
@@ -1080,7 +1091,8 @@ int main(int argc,char** argv){
                     const int baseLow=thumb?w.low:entry.dynamic?touchSamples[row].cutoff:static_cast<int>(std::lround(entry.threshold*1000));
                     const int effective=finger>=3?live[58+2*side+finger-3]:-1;
                     const int low=effective>=0?effective:baseLow;
-                    const int high=thumb?w.high:static_cast<int>(std::lround(entry.fullTouch*1000));
+                    const int high=thumb?w.high:static_cast<int>(std::lround(
+                        frame_correction::fullTouchEndpoint(std::max(0,baseLow)/1000.,entry.fullTouch)*1000));
                     const double length=338,bar=y+32,rawHeight=10,outTop=bar+13,outHeight=7;
                     if(onlyMeters){
                         cairo_set_source_rgb(cr,.073,.103,.146);
@@ -1195,7 +1207,7 @@ int main(int argc,char** argv){
             button(374,910,308,402,(curlMode&4)?(chinese?cj("无名指和小指  ·  电容","薬指と小指 · 静電容量"):"Ring + pinky  ·  Caps"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
             button(694,910,258,403,(curlMode&8)?(chinese?cj("拇指  ·  电容估算","親指 · 推定"):"Thumb  ·  Estimated"):(chinese?cj("拇指  ·  原生","親指 · 標準"):"Thumb  ·  Native"));
             button(965,910,203,404,chinese?cj("恢复原生手骨","標準の手に戻す"):"Reset skeleton");
-            if(!curlWarning.empty())text(cr,34,999,20,curlWarning);else text(cr,34,999,18,chinese?cj("纯电容使用补偿输出。混合模式保留 40% 按压行程。按三路电容估算拇指位置，± 调整各区中心。","混合モードは押し込みを 40% 使用します。親指の位置は 3 か所から推定し、± で調整します。"):
+            text(cr,34,999,18,chinese?cj("纯电容使用补偿输出。混合模式保留 40% 按压行程。按三路电容估算拇指位置，± 调整各区中心。","混合モードは押し込みを 40% 使用します。親指の位置は 3 か所から推定し、± で調整します。"):
                  "Capacitive mode uses the output. Hybrid reserves 40% for press. Adjust pad centres in mm. Tap a blue bar for deadzone.");
 #endif
             button(865,742,305,210,resetConfirmUntil?(chinese?cj("确认清空","消去を確定"):"Confirm reset"):
@@ -1211,7 +1223,7 @@ int main(int argc,char** argv){
             else if(!compatLine.empty())text(cr,25,765,20,(chinese?cj("不兼容：","非対応 "):"Unsupported: ")+compatLine);
             else
 #endif
-            text(cr,25,765,23,startupIssue=="RESTART_REQUIRED"?"Restart Frame to load the installed driver":startupIssue=="UPDATE_REQUIRED"?"SteamVR update detected: correction unavailable":startupIssue=="START_FAILED"?"Correction unavailable: see startup log":!betaStatus.valid?"Native status: DISCONNECTED":betaStatus.on?"Native status: ON":"Native status: OFF");
+            text(cr,25,765,23,startupIssue=="RESTART_REQUIRED"?"Restart Frame to load the installed driver":startupIssue=="START_FAILED"?"Correction unavailable: see startup log":!betaStatus.valid?"Native status: DISCONNECTED":betaStatus.on?"Native status: ON":"Native status: OFF");
             if(notifying)guide::fit(cr,25,800,812,20,localized(message),.55,.95,.8);
             else guide::fit(cr,25,800,812,20,chinese?cj("蓝条是原始值，黄线为生效死区，灰线为基础死区，红线为满触。绿条是实际输出。","青は入力、黄は有効な閾値、灰色は基準値、赤は最大値です。緑は実際の出力です。"):"Blue is raw. Yellow marks the effective threshold, gray the base, red full touch. Green is output.");
             text(cr,25,830,17,chinese?cj("退出应用会停止补偿和手骨映射；收起控制面板不影响运行。","終了すると補正が停止します。パネルを閉じるだけなら動作を続けます。"):

@@ -1,9 +1,6 @@
 //! GUI and command-line launcher. Windows launcher. The GUI and the legacy OpenSSH CLI share the same payload.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod autostart;
-#[path = "../src/curl/compat.rs"]
-#[allow(dead_code)]
-mod compat;
 mod credentials;
 mod desktop;
 mod discovery;
@@ -11,6 +8,7 @@ mod headset;
 mod language;
 mod pairing;
 mod pc_config;
+mod pc_manage;
 use std::{
     io::{self, Write},
     net::Ipv4Addr,
@@ -66,6 +64,17 @@ fn reg() -> io::Result<PathBuf> {
         Err(io::Error::other("请先运行一次 SteamVR"))
     }
 }
+fn registered_driver(dir: &std::path::Path) -> io::Result<bool> {
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+    Ok(meta["external_drivers"].as_array().is_some_and(|rows| {
+        rows.iter().filter_map(|row| row.as_str()).any(|s| {
+            s.replace('/', "\\")
+                .trim_end_matches('\\')
+                .eq_ignore_ascii_case(&dir.to_string_lossy())
+        })
+    }))
+}
 fn pc_setup(remove: bool) -> io::Result<()> {
     pc_setup_logged(remove, |_| {})
 }
@@ -104,15 +113,24 @@ fn pc_setup_logged(remove: bool, log: impl Fn(String)) -> io::Result<()> {
         if pc_dir()?.join("auto.enabled").is_file() {
             autostart::manifest("disable")?;
         }
-        if !root.exists() {
-            println!("电脑端未安装。");
-            return Ok(());
+        let listed = invoke("show")?;
+        if !listed.status.success() {
+            return Err(io::Error::other("无法查询驱动注册"));
         }
-        if !invoke("removedriver")?.status.success() {
+        if registered_driver(&root)? && !invoke("removedriver")?.status.success() {
             return Err(io::Error::other("取消注册失败"));
         }
+        if registered_driver(&root)? {
+            return Err(io::Error::other("取消注册失败"));
+        }
+        if !root.exists() {
+            return Ok(());
+        }
         println!("已取消注册。正在运行的 SteamVR 需要重启。");
-        if fs::read(&dll).ok().as_deref() == Some(DRIVER) && fs::remove_file(&dll).is_ok() {
+        let _ = fs::remove_file(dll.with_extension("previous"));
+        // The exact owned driver manifest was checked above. An older installed
+        // DLL may differ from the one in this installer.
+        if !dll.try_exists()? || (!dll.is_symlink() && fs::remove_file(&dll).is_ok()) {
             fs::remove_file(&manifest)?;
             for d in ["bin/win64", "bin", ""] {
                 let _ = fs::remove_dir(root.join(d));
@@ -138,14 +156,13 @@ fn pc_setup_logged(remove: bool, log: impl Fn(String)) -> io::Result<()> {
             return Err(e);
         }
     }
+    let _ = fs::remove_file(dll.with_extension("previous"));
     log("PC · framecurl_link DLL + manifest [ok]".into());
     let shown = invoke("show")?;
     if !shown.status.success() {
         return Err(io::Error::other("无法查询驱动注册"));
     }
-    if !String::from_utf8_lossy(&shown.stdout).contains(&*root.to_string_lossy())
-        && !invoke("adddriver")?.status.success()
-    {
+    if !registered_driver(&root)? && !invoke("adddriver")?.status.success() {
         return Err(io::Error::other("注册失败。"));
     }
     println!(
@@ -289,7 +306,7 @@ fn run() -> io::Result<()> {
     if args[1] != "--cli" {
         return Err(io::Error::other("未知参数"));
     }
-    println!("Frame 指尖调校   |   连续手骨 Release   0.5.4 · 100 Hz\nSteam Frame · 已验证 SteamVR {}\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n",compat::versions());
+    println!("Frame 指尖调校   |   连续手骨 Release   0.5.7 · 100 Hz\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n");
     let action = match ask("请选择 [0] > ")?.as_str() {
         "1" => "install",
         "2" => "status",
