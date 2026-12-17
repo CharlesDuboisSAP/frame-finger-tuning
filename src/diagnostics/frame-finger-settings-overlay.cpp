@@ -312,6 +312,7 @@ int main(int argc,char** argv){
     bool autoLaunch=vr::VRApplications()->GetApplicationAutoLaunch(overlayKey);
 #endif
     std::string startupIssue;
+    bool waitingReferences=false;
 #ifdef FRAME_COMPAT_OBSERVATION_UI
     std::string compatLine, compatVerdict;
     unsigned compatWitnessed=0;
@@ -599,6 +600,9 @@ int main(int argc,char** argv){
 #ifdef FRAME_COMPAT_OBSERVATION_UI
             const auto wall=time(nullptr);
             if(wall!=compatPolled){
+                std::error_code refError;
+                bool pending=std::filesystem::is_regular_file(directory+"/reference-pending",refError);
+                if(waitingReferences!=pending){waitingReferences=pending;dirty=true;}
                 compatPolled=wall;
                 std::ifstream status(directory+"/compat-status.txt");
                 char body[161]{};
@@ -1248,7 +1252,8 @@ int main(int argc,char** argv){
             button(865,742,305,210,resetConfirmUntil?(chinese?cj("确认清空","消去を確定"):"Confirm reset"):
                 (chinese?cj("清空死区和满触","不感帯と最大値を消去"):"Reset deadzones and full touch"));
 #ifdef FRAME_COMPAT_OBSERVATION_UI
-            if(compatVerdict=="waiting")text(cr,25,765,20,chinese?cj("等待手柄连接和输入（补偿关闭）","入力待ち（補正オフ）"):"Waiting for controller inputs (correction OFF)");
+            if(waitingReferences)text(cr,25,765,20,chinese?cj("正在获取参考姿态，暂用原生手骨。无需重装。","基準姿勢を取得中です。標準入力で自動再試行します。"):"Waiting for reference poses. Using native input and retrying.");
+            else if(compatVerdict=="waiting")text(cr,25,765,20,chinese?cj("等待手柄连接和输入（补偿关闭）","入力待ち（補正オフ）"):"Waiting for controller inputs (correction OFF)");
             else if(compatVerdict=="observing")text(cr,25,765,20,chinese?cj("等待正常输入（补偿关闭）","通常入力を待機中（補正オフ）"):"Waiting for normal input; no preparation needed (correction OFF)");
             else if(compatVerdict=="verified")text(cr,25,765,20,chinese?cj("输入已验证，将按补偿设置运行","入力確認済み。補正設定に従います"):"Input route verified: following correction setting");
             else if(compatVerdict=="active")text(cr,25,765,20,profile.requested?(chinese?cj("验证通过：补偿开启","確認済み · 補正オン"):"Structurally verified: correction ON"):(chinese?cj("验证通过：补偿关闭","確認済み · 補正オフ"):"Structurally verified: correction OFF"));

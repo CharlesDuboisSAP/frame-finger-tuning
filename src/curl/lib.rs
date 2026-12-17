@@ -29,6 +29,11 @@ pub extern "C" fn framecurl_live(active: bool) {
         }
     }
 }
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_refs_ready() -> bool {
+    REF.get().is_some()
+}
+
 fn get_refs() -> Option<[Hand; 4]> {
     let b = fs::read(home().join("reference.bin")).ok()?;
     if b.len() != std::mem::size_of::<[Hand; 4]>() {

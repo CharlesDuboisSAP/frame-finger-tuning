@@ -4,6 +4,8 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import signal
+import sys
+import re
 import subprocess
 import time
 import tempfile
@@ -27,7 +29,96 @@ def write_issue(code):
             os.unlink(name)
 
 
-def wait_for_ui(ui, stopping):
+def write_diagnostics(state, lines):
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',dir=state,delete=False) as output:
+            tmp = Path(output.name)
+            output.write('\n'.join(lines)+'\n')
+        os.replace(tmp,state/'reference-status.txt')
+    except OSError as error:
+        log.warning("Could not save reference diagnostics, errno=%s",error.errno)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def retry_references(ui, stopping, release):
+    # Run OpenVR in a separate short-lived client. Keep the overlay responsive
+    # and stop polling as soon as the driver accepts the complete cache.
+    state = BASE/'settings-ui'
+    pending = state/'reference-pending'
+    attempt, delay, due = 0, 2, time.monotonic()+1
+    proc = None
+    def stop_worker():
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    try:
+        while ui.poll() is None and not stopping():
+            now = time.monotonic()
+            if proc is None and now < due:
+                time.sleep(.25)
+                continue
+            if proc is None:
+                try:
+                    status = (state/'curl-status.txt').read_text().split()
+                except OSError:
+                    status = []
+                if 'refs_ready=true' in status and (state/'reference.bin').is_file():
+                    pending.unlink(missing_ok=True)
+                    return
+                if 'refs_ready=false' not in status and not pending.exists():
+                    due = now+2
+                    continue
+                pending.touch(exist_ok=True)
+                attempt += 1
+                started = now
+                try:
+                    proc = subprocess.Popen([sys.executable,'-B',str(release/'reference.py'),str(state/'reference.bin')],
+                        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                except OSError as exc:
+                    write_diagnostics(state,[f'FFT1 ref-retry {min(attempt,999999)} 0 os',
+                                             f'FFT1 ref-spawn {exc.errno or 1} 0 os'])
+                    log.warning('Reference worker start failed, retry=%d',attempt)
+                    due=now+delay
+                    delay=min(60,delay*2)
+                    continue
+            expired = False
+            try:
+                _, errors = proc.communicate(timeout=.25)
+            except subprocess.TimeoutExpired:
+                if time.monotonic()-started < 8:
+                    continue
+                expired = True
+                stop_worker()
+                _, errors = proc.communicate()
+            ms = int((time.monotonic()-started)*1000)
+            rc = 124 if expired else proc.returncode
+            proc = None
+            reason = 'timeout' if expired else 'ok' if rc==0 else 'poses'
+            lines = [f'FFT1 ref-retry {min(attempt,999999)} {ms} {reason}']
+            for line in errors.splitlines():
+                if re.fullmatch(rb'FFT1 ref-[a-z0-9-]{1,26} -?\d{1,4} \d{1,6} (ok|invalid|openvr|os)',line):
+                    lines.append(line.decode('ascii'))
+            lines.append(f'FFT1 ref-worker {rc} {ms} {reason}')
+            write_diagnostics(state,lines)
+            if not rc or attempt<=3 or attempt%10==0:
+                log.info('Reference capture %s', ' | '.join(lines))
+            # Even if the Python checks passed, wait for native acknowledgement.
+            due=time.monotonic()+(1 if rc==0 and attempt==1 else delay)
+            delay=min(60,delay*2)
+    finally:
+        stop_worker()
+        if proc is not None and proc.stderr:proc.stderr.close()
+
+
+def wait_for_ui(ui, stopping, release=None):
+    if release is not None:
+        try:
+            retry_references(ui,stopping,release)
+        except OSError as exc:
+            log.warning('Reference worker stopped, OS error %s',exc.errno)
     while ui.poll() is None and not stopping():
         time.sleep(.25)
 
@@ -111,7 +202,7 @@ def main(release=None):
                 log.warning('Experimental release driver not loaded')
             else:
                 log.info('Experimental release driver loaded; native compatibility checks govern correction')
-            wait_for_ui(ui, lambda: stopping)
+            wait_for_ui(ui, lambda: stopping, release)
             return
         try:
             agent.prepare(reuse_ui=True)

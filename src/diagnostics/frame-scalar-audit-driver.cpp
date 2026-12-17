@@ -7,6 +7,7 @@ extern "C" void framecurl_levels(int*,unsigned);
 extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
 extern "C" void framecurl_frame();
+extern "C" bool framecurl_refs_ready();
 extern "C" void framecurl_live(bool);
 extern "C" void framecurl_hands(unsigned);
 extern "C" int framecurl_model_role(const char*);
@@ -913,6 +914,9 @@ public:
     void RunFrame()override{
 #ifdef FRAME_CURL
         framecurl_frame();
+        // Keep native scalar and skeletal input until all reference poses are valid.
+        // framecurl_frame continues polling the cache even with no controllers.
+        if(!framecurl_refs_ready())return;
         static live_meter::Bus bus;
         static uint64_t nextMeter=0;
         const auto at=live_meter::stamp();

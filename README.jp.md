@@ -8,6 +8,14 @@ Steam Frame 純正コントローラーの静電容量センサーを使い、�
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
+## v0.5.9-test.1
+
+コントローラーがスリープ中でも、ダッシュボードを開いたままでも導入できます。[Windows テスト版をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.1/FrameFingerTuning-0.5.9.exe)。上の安定版は 0.5.8 です。
+
+有効な基準姿勢があれば再利用します。OpenVR から左右の手を開いた姿勢と握った姿勢を取得できなくても、導入とペアリングは続行します。ヘッドセットのアプリを起動したままにすると、自動で再試行します。待機中は標準の手の動きを使い、ドライバーが基準姿勢を読み込むと設定済みの補正に切り替わります。再導入は不要です。
+
+待機状態が続くときは PC で **版を確認** を押し、**実行ログ** をコピーしてください。直近の試行について、OpenVR インターフェース、対象の手と姿勢、エラーコード、所要時間を確認できます。
+
 ## 0.5.8 · 指の平滑化
 
 0.5.8 のインストーラーでヘッドセットを更新してください。「簡単キャリブレーション」または「詳細設定」の下にある **指の平滑化** をタップまたはドラッグします。両手に適用され、離すと保存されます。
@@ -21,7 +29,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 ## 導入方法
 
 1. PCVR を使う場合は Windows x64 に SteamVR をインストールします。初回設定がまだなら一度起動し、設定を済ませてください。その後は終了して構いません。
-2. PC とヘッドセットを同じ信頼できる LAN に接続し、[Valve の設定ガイド](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) に従って SSH を有効にします。`steamos` のパスワードを設定し、ヘッドセット側の SteamVR と両コントローラーを起動してパネルを閉じます。
+2. PC とヘッドセットを同じ信頼できる LAN に接続し、[Valve の設定ガイド](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) に従って SSH を有効にします。`steamos` のパスワードを設定します。
 3. リリースの **EXE ファイル** を起動します。検出されたアドレスを選択するか、ヘッドセットの IPv4 アドレスを入力します。複数の接続先が同じ機器を指す場合があります。初回は SSH の指紋を確認してください。
 4. パスワードを入力して **まとめて導入・更新** を選びます。導入状況とペアリングを確認し、必要に応じてヘッドセットを更新して SteamVR を再起動し、PC ドライバーの登録とペアリングを行います。再起動すると配信が切断されます。単体で使う場合は「ヘッドセットのみ」を選びます。
 5. ヘッドセットで Steam Link を開始します。両方のパネルを閉じ、PC 側で両手の同期を確認します。PC のウィンドウは閉じられます。ヘッドセット側のアプリは終了せず、パネルだけ閉じてください。

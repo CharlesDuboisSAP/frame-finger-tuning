@@ -17,7 +17,7 @@ files = {
     'frame-release-dashboard': args.build / 'frame-release-dashboard',
     **{name: root / 'scripts' / name for name in (
         'frame-finger-beta-agent.py', 'frame-standalone-session.py', 'launch-frame-release.py',
-        'stage-frame-release.py')},
+        'stage-frame-release.py', 'reference.py')},
     'LICENSE': root / 'LICENSE',
     'OPENVR-LICENSE': root / 'third_party/openvr-driver/LICENSE',
 }

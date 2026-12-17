@@ -50,7 +50,42 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     if parts.next()? != "FFT1" {
         return None;
     }
-    let task = match parts.next()? {
+    let key = parts.next()?;
+    let task = match key {
+        "wait-steam" => "Waiting for SteamVR service",
+        "wait-remove" => "Waiting for driver removal",
+        "wait-panel" => "Waiting for app heartbeat",
+        "wait-status" => "Waiting for fresh driver status",
+        "wait-link" => "Waiting for skeleton hook",
+        "wait-refs" => "Waiting for reference cache",
+        "startup-ready" => "App heartbeat and skeleton hook ready",
+        "ref-spawn" => "Start reference worker",
+        "ref-wait-ack" => "Cache written, waiting for driver",
+        "ref-age" => "Last background attempt",
+        "ref-init" => "VR_InitInternal",
+        "ref-api012" => "IVRInput_012",
+        "ref-api011" => "IVRInput_011",
+        "ref-api010" => "IVRInput_010",
+        "ref-manifest" => "SetActionManifestPath",
+        "ref-handle-set" => "GetActionSetHandle",
+        "ref-handle-left" => "GetActionHandle (left)",
+        "ref-handle-right" => "GetActionHandle (right)",
+        "ref-update" => "UpdateActionState",
+        "ref-left-open" => "Left / OpenHand",
+        "ref-left-fist" => "Left / Fist",
+        "ref-right-open" => "Right / OpenHand",
+        "ref-right-fist" => "Right / Fist",
+        "ref-validate" => "Validate reference poses",
+        "ref-io" => "Read/write reference poses",
+        "ref-polls" => "OpenVR polls",
+        "ref-retry" => "Background attempt",
+        "ref-worker" => "Reference worker",
+        "ref-invalid" => "Reference cache invalid or not reusable",
+        "ref-missing" => "Reference cache missing",
+        "ref-pending" => tr(PENDING),
+        "ref-deferred" => tr("参考姿态暂不可用，继续安装，启动后自动重试。"),
+        "ref-ready" => "Reference poses validated",
+        "ref-cached" => "Reference cache ready",
         "stream" => "pgrep vrlinkrunthread",
         "active" => "systemctl is-active steamvr",
         "start" => "systemctl start steamvr",
@@ -98,11 +133,18 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "ssh" => "python3 (SSH)",
         _ => return None,
     };
-    let code = parts.next()?.parse::<i16>().ok()?;
+    let code = parts.next()?.parse::<i32>().ok()?;
     let ms = parts.next()?.parse::<u32>().ok()?;
     let reason = parts.next()?;
     if parts.next().is_some()
-        || !(-255..=255).contains(&code)
+        || !(-255..=if matches!(key, "ref-retry" | "ref-age") {
+            999999
+        } else if key.starts_with("ref-") {
+            9999
+        } else {
+            255
+        })
+            .contains(&code)
         || ms > 600000
         || !matches!(
             reason,
@@ -138,7 +180,48 @@ fn diagnostic(line: &[u8]) -> Option<String> {
     {
         return None;
     }
-    Some(format!("Frame · {task}  [{reason}  rc={code}  {ms} ms]"))
+    if key == "ref-age" {
+        return Some(format!("Frame · {task}  [{code} s ago]"));
+    }
+    if matches!(key, "ref-polls" | "ref-retry") {
+        return Some(format!("Frame · {task} #{code}  [{reason}  {ms} ms]"));
+    }
+    let label = if reason == "openvr"
+        && matches!(
+            key,
+            "ref-manifest"
+                | "ref-handle-set"
+                | "ref-handle-left"
+                | "ref-handle-right"
+                | "ref-update"
+                | "ref-left-open"
+                | "ref-left-fist"
+                | "ref-right-open"
+                | "ref-right-fist"
+        ) {
+        match code {
+            1 => "NameNotFound",
+            2 => "WrongType",
+            3 => "InvalidHandle",
+            4 => "InvalidParam",
+            5 => "NoSteam",
+            7 => "IPCError",
+            8 => "NoActiveActionSet",
+            9 => "InvalidDevice",
+            10 => "InvalidSkeleton",
+            11 => "InvalidBoneCount",
+            13 => "NoData",
+            14 => "BufferTooSmall",
+            15 => "MismatchedActionManifest",
+            16 => "MissingSkeletonData",
+            17 => "InvalidBoneIndex",
+            19 => "PermissionDenied",
+            _ => reason,
+        }
+    } else {
+        reason
+    };
+    Some(format!("Frame · {task}  [{label}  rc={code}  {ms} ms]"))
 }
 
 #[derive(Default)]
@@ -414,7 +497,6 @@ fn report(tx: &Sender<Event>, v: &serde_json::Value) {
 fn problem(code: &str) -> &'static str {
     match code {
         "stream" => "检测到新的串流连接，已停止操作，请重试。",
-        "reference" => "请唤醒两个手柄并收起头显面板，再次点击安装。",
         "device" => "请确认所选设备是 Steam Frame。",
         "busy" => "头显调校面板仍在运行，请退出后重试。",
         "start" => "无法启动头显 SteamVR，请在头显上启动后重试。",
@@ -575,6 +657,12 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         println!("Verified embedded payload transport without writing files");
     }
     report(tx, &before);
+    let mut waiting = before["refs_pending"] == true;
+    let pending_message = if before["running"] == false {
+        "已安装。打开头显调校应用后将自动获取参考姿态。"
+    } else {
+        PENDING
+    };
     if typed && login.save && action != "uninstall" {
         credentials::save(&name, USER, &connection.fingerprint, &login.pw).map_err(|_| VAULT)?;
         step(tx, "凭据已保存到当前 Windows 账户。")
@@ -587,6 +675,10 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
             "头显未安装，可直接点击一键安装。"
         } else if before["disabled"] == true {
             "头显驱动已禁用。"
+        } else if waiting && before["running"] != true {
+            "已安装。打开头显调校应用后将自动获取参考姿态。"
+        } else if waiting {
+            PENDING
         } else if before["running"] == true {
             "头显驱动与面板运行正常。"
         } else {
@@ -596,7 +688,11 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let both = matches!(action, "install" | "disable" | "enable" | "uninstall");
     let skip_head = installing && before["current"] == true;
     if skip_head && !both {
-        return Ok("头显已是当前版本，已跳过安装。");
+        return Ok(if waiting {
+            pending_message
+        } else {
+            "头显已是当前版本，已跳过安装。"
+        });
     }
     let mut pc_live = false;
     let mut skip_pc = false;
@@ -615,7 +711,11 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
             )));
         }
         if skip_head && skip_pc {
-            return Ok("电脑和头显均为当前版本，已跳过安装，无需重启。");
+            return Ok(if waiting {
+                pending_message
+            } else {
+                "电脑和头显均为当前版本，已跳过安装，无需重启。"
+            });
         }
         if !skip_pc && matches!(action, "install" | "enable") {
             step(
@@ -662,6 +762,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
             },
         );
         let result = connection.manage(op, approved).await?;
+        waiting = result["refs_pending"] == true;
         retained = result["kept"] == true;
         report(tx, &result);
         if result["unchanged"] == true {
@@ -669,6 +770,12 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         }
         if result["restarted"] == true {
             step(tx, "头显 SteamVR 已重启并通过验证。")
+        }
+    }
+    if waiting {
+        step(tx, PENDING);
+        if skip_pc || !both {
+            return Ok(PENDING);
         }
     }
     if skip_pc {
@@ -736,13 +843,23 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
                 let _ = fs::remove_file(root.join("pc-cleanup"));
                 let _ = fs::remove_file(root.join("pc-resume"));
             }
-            Ok(installed_message(
-                pc_live || pc_config::running().unwrap_or(true),
-            ))
+            let restart = pc_live || pc_config::running().unwrap_or(true);
+            Ok(if waiting {
+                if restart {
+                    PENDING_RESTART
+                } else {
+                    PENDING
+                }
+            } else {
+                installed_message(restart)
+            })
         }
         _ => Err(REMOTE),
     }
 }
+pub const PENDING: &str = "已安装，暂用原生手骨。头显调校应用运行时会自动重试，无需重装。";
+pub const PENDING_RESTART: &str =
+    "安装完成，请重启电脑 SteamVR。头显暂用原生手骨，参考姿态将自动重试。";
 pub const RESTART: &str = "安装完成，请重启电脑端 SteamVR 以加载新驱动。";
 pub fn installed_message(live: bool) -> &'static str {
     if live {
@@ -807,6 +924,24 @@ mod tests {
             assert_eq!(valid_version(&serde_json::json!({"version":s})), None);
             assert_eq!(problem(s), REMOTE);
         }
+    }
+    #[test]
+    fn reference_debug_preserves_only_expected_fields() {
+        assert!(diagnostic(b"FFT1 ref-age 12412 0 ok")
+            .unwrap()
+            .contains("12412 s ago"));
+        assert!(diagnostic(b"FFT1 wait-link 124 40010 timeout")
+            .unwrap()
+            .contains("skeleton hook"));
+        let v = diagnostic(b"FFT1 ref-left-fist 16 932 openvr").unwrap();
+        assert!(
+            v.contains("Left / Fist") && v.contains("MissingSkeletonData") && v.contains("rc=16")
+        );
+        assert!(diagnostic(b"FFT1 ref-retry 1234 1100 poses")
+            .unwrap()
+            .contains("#1234"));
+        assert!(diagnostic(b"FFT1 ref-private 1 17 openvr").is_none());
+        assert!(diagnostic(b"FFT1 ref-right-open 13 12 openvr private").is_none());
     }
     #[test]
     fn version_and_links() {

@@ -15,7 +15,7 @@ import time
 
 FILES = ('frame-finger-settings-beta', 'driver_frame_finger_standalone.so', 'frame-release-dashboard',
          'LICENSE', 'OPENVR-LICENSE', 'frame-finger-beta-agent.py',
-         'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py')
+         'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py', 'reference.py')
 
 
 def run_command(args, **kwargs):
@@ -221,7 +221,7 @@ def main():
                     manifest = json.loads(manifest_path.read_text())
                     identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
                     files = set(manifest) | {'payload.json'}
-                    if (identity != directory.name or set(manifest) not in (set(FILES), set(FILES) - {'frame-release-dashboard'}, set(FILES) - {'frame-release-dashboard', 'stage-frame-release.py'})
+                    if (identity != directory.name or set(manifest) not in (set(FILES), set(FILES)-{'reference.py'}, set(FILES)-{'reference.py','frame-release-dashboard'}, set(FILES)-{'reference.py','frame-release-dashboard','stage-frame-release.py'})
                             or {p.name for p in directory.iterdir()} != files
                             or any((directory / n).is_symlink() or not (directory / n).is_file()
                                    or digest(directory / n) != h for n, h in manifest.items())):

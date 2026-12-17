@@ -16,7 +16,7 @@ def atomic(file,data,perm=0o600):
  os.replace(f.name,file)
 def validate(p):
  m=json.loads((p/'payload.json').read_bytes())
- check(set(m)==set(('frame-finger-settings-beta','driver_frame_finger_standalone.so','frame-release-dashboard','frame-finger-beta-agent.py','frame-standalone-session.py','launch-frame-release.py','stage-frame-release.py','LICENSE','OPENVR-LICENSE')),'Unexpected payload')
+ check(set(m)-{'reference.py'}==set(('frame-finger-settings-beta','driver_frame_finger_standalone.so','frame-release-dashboard','frame-finger-beta-agent.py','frame-standalone-session.py','launch-frame-release.py','stage-frame-release.py','LICENSE','OPENVR-LICENSE')),'Unexpected payload')
  for n,h in m.items():
   check(not (p/n).is_symlink() and sha(p/n)==h,'Corrupt '+n)
  return hashlib.sha256(json.dumps(m,sort_keys=True).encode()).hexdigest()

@@ -8,6 +8,14 @@
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
+## v0.5.9-test.1
+
+安装时手柄可以休眠，仪表板也可以保持打开。[下载 Windows 单文件测试版](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.1/FrameFingerTuning-0.5.9.exe)。页面顶部的稳定版仍为 0.5.8。
+
+安装程序优先复用有效的手骨参考姿态。如果 OpenVR 暂时无法提供左右手的张开和握拳姿态，安装和配对会继续。保持头显调校应用运行即可后台重试。等待期间使用原生手骨，驱动读到完整姿态后自动按原有设置映射，无需重装。
+
+若一直显示等待，请在电脑点 **查询版本**，再复制 **执行日志**。最近一次重试会显示 OpenVR 接口、出错的手和姿态、错误码与耗时。
+
 ## 0.5.8 · 手指平滑
 
 打开头显里的 **快速校准** 或 **精细调节**，在底部点击或拖动「手指平滑」。松开即保存，双手共用。使用此功能请通过 0.5.8 安装程序更新头显。
@@ -21,7 +29,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 ## 第一次使用
 
 1. PCVR 用户先安装 Windows x64 版 SteamVR。全新环境请完成一次初始化，让 SteamVR 生成运行时与配置路径，随后可以关闭。
-2. 电脑和头显连接同一可信局域网。按 [Valve 官方教程](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) 打开头显 SSH，设置 `steamos` 密码。启动头显 SteamVR，唤醒左右手柄，收起面板。
+2. 电脑和头显连接同一可信局域网。按 [Valve 官方教程](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) 打开头显 SSH，设置 `steamos` 密码。
 3. 打开下载的 EXE，自动发现或手动填写头显内网 IPv4。多链路可能显示同一台头显的多个地址，选一个可用地址即可。第一次连接请核对主机指纹。
 4. 输入密码，点 **一键安装**。程序会检查已安装的插件和配对，按需更新头显、重启头显 SteamVR、安装电脑驱动并配对。重启会中断串流。只玩一体机可选首页下方的「仅管理头显」。
 5. 在头显打开 Steam Link。收起两端面板，电脑显示「双手同步中」即可进入游戏。电脑窗口可关闭，头显调校应用请保持运行。

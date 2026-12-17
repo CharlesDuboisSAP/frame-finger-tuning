@@ -98,7 +98,6 @@ pub fn tr(s: &str) -> &str {
 "首次连接，请核对头显的 SSH 指纹。"=>["First connection. Check the headset SSH fingerprint.", "初回接続です。ヘッドセットの SSH 指紋を確認してください。"],
 "仅在确认是自己的头显后继续。"=>["Continue only if you recognize this headset.", "自分のヘッドセットであることを確認して続けてください。"],
 "检测到新的串流连接，已停止操作，请重试。"=>["A new stream started. Operation stopped. Please retry.", "配信が始まったため停止しました。再試行してください。"],
-"请唤醒两个手柄并收起头显面板，再次点击安装。"=>["Wake both controllers, close the headset dashboard and try installing again.", "コントローラーを起動してパネルを閉じ、再度導入します。"],
 "请确认所选设备是 Steam Frame。"=>["Check that this device is a Steam Frame.", "Steam Frame を選択してください。"],
 "头显调校面板仍在运行，请退出后重试。"=>["The panel is still running. Quit it and retry.", "調整画面を終了してから再試行してください。"],
 "无法启动头显 SteamVR，请在头显上启动后重试。"=>["Cannot start headset SteamVR. Start it on your headset and retry.", "ヘッドセットで SteamVR を起動してから再試行してください。"],
@@ -227,7 +226,6 @@ pub fn tr(s: &str) -> &str {
 "例如 192.168.1.20"=>["e.g. 192.168.1.20","例 192.168.1.20"],
 "查询头显"=>["Check status","状態を確認"],
 "准备头显"=>["Set up the headset","ヘッドセットの準備"],
-"唤醒两个手柄并收起面板。安装后请重启头显 SteamVR。"=>["Wake both controllers, hide the dashboard and restart headset SteamVR after setup.","両方のコントローラーを起動し、パネルを閉じます。導入後に SteamVR を再起動します。"],
 "连接电脑"=>["Connect the PC","PC を接続"],
 "安装 / 更新头显"=>["Install / Update","導入 / 更新"],
 "更新配对"=>["Update pairing","ペアリング更新"],
@@ -307,6 +305,12 @@ pub fn tr(s: &str) -> &str {
 "电脑驱动已安装。首次使用请点击一键安装完成配对。"=>["PC driver installed. For first-time pairing, choose Install / update under Drivers and pairing.", "PC ドライバーを導入しました。初回は「まとめて導入・更新」でペアリングしてください。"],
 "电脑驱动已更新，自动同步仍暂停。"=>["PC driver updated. Sync remains paused.", "PC ドライバーを更新しました。同期は一時停止のままです。"],
 "电脑驱动已更新，下次启动 SteamVR 生效。"=>["PC driver updated. Changes apply on the next SteamVR start.", "PC ドライバーを更新しました。次回の SteamVR 起動時に反映されます。"],
+"已安装，暂用原生手骨。头显调校应用运行时会自动重试，无需重装。"=>["Installed. Using native hands until the headset app acquires reference poses automatically. No reinstall needed.","導入済みです。標準入力で基準姿勢の取得を自動再試行します。再導入は不要です。"],
+"安装完成，请重启电脑 SteamVR。头显暂用原生手骨，参考姿态将自动重试。"=>["Installed. Restart PC SteamVR. The headset will use native hands and retry automatically.","PC の SteamVR を再起動してください。ヘッドセットは標準入力のまま自動で再試行します。"],
+"已安装。打开头显调校应用后将自动获取参考姿态。"=>["Installed. Open the headset app to retry reference poses automatically.","導入済みです。ヘッドセットのアプリを開くと基準姿勢の取得を再試行します。"],
+"安装无需唤醒手柄或收起面板。参考姿态未就绪时会自动重试。"=>["Controllers can sleep and the dashboard can stay open during setup. Reference poses retry automatically.","導入中はコントローラーを起動したりパネルを閉じたりする必要はありません。基準姿勢は自動で再取得します。"],
+"参考姿态暂不可用，继续安装，启动后自动重试。"=>["Reference poses unavailable. Continuing setup and retrying after startup.","基準姿勢を取得できません。導入を続け、起動後に再試行します。"],
+"若提示等待参考姿态，请保持头显调校应用运行。点「查询版本」，再复制「执行日志」。"=>["Waiting for reference poses? Keep the headset app running. Click Check version, then copy the Activity log.","基準姿勢の取得待ちの場合はアプリを起動したまま「版を確認」を押し、「実行ログ」をコピーします。"],
 _=>return s};
     both[lang - 1]
 }

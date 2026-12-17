@@ -77,6 +77,11 @@ class Lifecycle(unittest.TestCase):
             self.open=False
             if self.fail_install:return subprocess.CompletedProcess(args,1)
         elif args[0]=='python3' and Path(args[1]).name=='reference.py':
+            self.events.append('capture')
+            if self.ref_error=='timeout':raise subprocess.TimeoutExpired(args,6)
+            if self.ref_error=='invalid':
+                Path(args[2]).write_bytes(bytes(3968))
+                return subprocess.CompletedProcess(args,0)
             if self.ref_error:return subprocess.CompletedProcess(args,1)
             Path(args[2]).write_bytes(poses())
         elif args[0]=='python3':
@@ -87,7 +92,7 @@ class Lifecycle(unittest.TestCase):
         elif args[:3]==('systemctl','--user','restart'):
             self.restarts+=1;self.open=m.LIB.is_file()
             if not self.open:return subprocess.CompletedProcess(args,0)
-            (m.STATE/'curl-status.txt').write_text('linked=true refs_ready=true');(m.STATE/'ui-heartbeat.txt').touch()
+            (m.STATE/'curl-status.txt').write_text('linked=true refs_ready='+str(m.valid_reference(m.STATE/'reference.bin')).lower());(m.STATE/'ui-heartbeat.txt').touch()
             for n in ['curl-status.txt','ui-heartbeat.txt']:os.utime(m.STATE/n,(m.time.time()+.1,m.time.time()+.1))
         elif args[:3]==('systemctl','--user','start'):self.active=True
         else:raise AssertionError(args)
@@ -118,9 +123,7 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(m.LIB.exists());self.assertFalse(m.DISABLED.exists());self.run_action('uninstall',True)
     def test_bad_data(self):
         with self.assertRaisesRegex(m.Problem,'archive'):self.run_action('install',h='0'*64)
-        self.ref_error=True
-        with self.assertRaisesRegex(m.Problem,'reference'):self.run_action('install')
-        self.assertEqual(self.restarts,0);self.ref_error=False;self.run_action('install');m.LIB.write_bytes(b'invalid')
+        self.assertEqual(self.restarts,0);self.run_action('install');m.LIB.write_bytes(b'invalid')
         self.assertTrue(self.run_action('query')['repair'])
         self.assertFalse(self.run_action('inspect')['current'])
         self.assertTrue(self.run_action('inspect')['present'])
@@ -133,7 +136,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue(self.run_action('query')['repair'])
                 self.events.clear()
                 self.assertEqual(self.run_action('install')['version'],m.VERSION)
-                self.assertEqual(self.events[:3],['unregister','removedriver','removedriver'])
+                self.assertEqual([e for e in self.events if e!='capture'][:3],['unregister','removedriver','removedriver'])
                 self.assertEqual(self.drivers(),['/unrelated',str(m.DRIVER)])
                 self.assertFalse((m.STATE/'old.log').exists())
                 self.assertFalse((m.STATE/'preferences.txt').exists())
@@ -231,13 +234,61 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual((m.STATE/'preferences.txt').read_text(),'legacy')
         self.assertEqual(self.drivers(),['/unrelated',str(m.DRIVER)])
         self.assertEqual(self.restarts,0)
-    def test_preflight_preserves_legacy(self):
+    def test_cache_preferred_over_openvr(self):
+        self.run_action('install')
+        self.ref_error=True
+        self.events.clear()
+        (m.ROOT/'dashboard-launch').unlink()
+        result=self.run_action('install')
+        self.assertFalse(result['refs_pending'])
+        self.assertNotIn('capture',self.events)
+        self.assertEqual((m.STATE/'reference.bin').read_bytes(),poses())
+
+    def test_failed_reference_does_not_stop_install_or_trigger_reinstall(self):
+        for cause in (True,'timeout','invalid'):
+            with self.subTest(cause=cause):
+                self.ref_error=cause
+                result=self.run_action('install')
+                self.assertTrue(result['restarted'] and result['refs_pending'])
+                self.assertTrue(self.run_action('inspect')['current'])
+                self.assertTrue(self.run_action('query')['refs_pending'])
+                self.assertTrue((m.STATE/'curl-fresh-install').exists())
+                self.assertFalse((m.STATE/'reference.bin').exists())
+                self.assertTrue((m.check_release()[0]/'reference.py').is_file())
+                self.assertTrue(self.run_action('install')['unchanged'])
+                self.assertFalse(m.skeleton_ready('linked=false refs_ready=false'))
+                self.assertTrue(m.skeleton_ready('linked=true refs_ready=false'))
+                self.run_action('disable')
+                self.assertTrue(self.run_action('enable')['refs_pending'])
+                self.run_action('uninstall')
+
+    def test_late_reference_recovery_no_restart(self):
         self.legacy('Frame Finger Tuning')
         self.ref_error=True
-        with self.assertRaisesRegex(m.Problem,'reference'):self.run_action('install')
-        self.assertFalse(self.events)
+        self.assertTrue(self.run_action('install')['refs_pending'])
+        self.assertEqual(m.registrations(),1)
+        m.save(m.STATE/'reference.bin',poses())
+        (m.STATE/'reference-pending').unlink()
+        self.assertFalse(self.run_action('query')['refs_pending'])
+        self.assertTrue(self.run_action('install')['unchanged'])
+        self.assertEqual(self.restarts,1)
+
+    def test_missing_reference_does_not_relax_driver_verification(self):
+        self.legacy('Frame Finger Tuning')
+        self.ref_error=True
+        with patch.object(m,'loaded',return_value=False),self.assertRaisesRegex(m.Problem,'verify'):
+            self.run_action('install')
         self.assertEqual(m.LIB.read_bytes(),b'old')
-        self.assertEqual(m.registrations(),2)
+        self.assertEqual(m.registrations(),1)
+
+    def test_background_logs_only_import_known_format(self):
+        self.run_action('install')
+        (m.STATE/'reference-status.txt').write_text('private text\nFFT1 ref-right-fist 16 140 openvr\nFFT1 ref-left-open 13 70 openvr private\n')
+        with patch.object(m,'trace') as log:
+            self.run_action('query')
+            log.assert_any_call('ref-right-fist','16','140','openvr')
+            self.assertNotIn('private',str(log.call_args_list))
+
     def test_repair_preserves_calibration(self):
         self.run_action('install')
         (m.STATE/'thumb-calibration.txt').write_text('saved')

@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '0.5.8'
+VERSION = '0.5.9'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -37,20 +37,23 @@ def reason_for(stderr):
         if marker in lower:return reason
     return 'failed'
 
+def child_diagnostics(data):
+    for line in (data or b'').splitlines()[:100]:
+        match=re.fullmatch(rb'FFT1 ([a-z0-9_-]{1,32}) (-?\d{1,4}) (\d{1,6}) ([a-z]{1,16})',line)
+        if match:trace(*(x.decode('ascii') for x in match.groups()))
+
 def execute(step,args,timeout,**options):
     start=time.monotonic()
     try:
         result=sp.run(args,capture_output=True,timeout=timeout,**options)
-    except sp.TimeoutExpired:
+    except sp.TimeoutExpired as exc:
+        if step=='reference':child_diagnostics(exc.stderr)
         trace(step,124,timeout*1000,'timeout')
         raise
     except OSError as err:
         trace(step,err.errno or 1,0,'os')
         raise
-    if step in ('install','uninstall'):
-        for line in (result.stderr or b'').splitlines():
-            match=re.fullmatch(rb'FFT1 ([a-z_-]{1,32}) (-?\d{1,3}) (\d{1,6}) ([a-z]{1,16})',line)
-            if match:trace(*(x.decode('ascii') for x in match.groups()))
+    if step in ('install','uninstall','reference'):child_diagnostics(result.stderr)
     normal=result.returncode==0 or (step in ('stream','active','enabled') and result.returncode in (1,3))
     trace(step,result.returncode,int((time.monotonic()-start)*1000),'ok' if normal else reason_for(result.stderr))
     return result
@@ -134,7 +137,10 @@ def loaded(folder):
 def skeleton_ready(status):
     fields=status.split()
     if 'linked=true' not in fields:return False
-    if any(v.startswith('refs_ready=') for v in fields):return 'refs_ready=true' in fields
+    if 'refs_ready=false' in fields:
+        # Only the new release carries a supervised, restart-free retry worker.
+        return (STATE/'reference-pending').is_file()
+    if 'refs_ready=true' in fields:return True
     # Enable can target a previously installed driver without the new status field.
     return valid_reference(STATE/'reference.bin')
 
@@ -142,14 +148,29 @@ def restart_and_verify(uninstall):
     started=time.time()
     require(call('systemctl','--user','restart','steamvr.service',timeout=65).returncode==0,'restart')
     folder,_=check_release()
+    begin=time.monotonic()
+    previous=None
     for _ in range(40):
+        stage='wait-steam'
         if active():
             if uninstall and folder is None and not registrations():return
-            if not uninstall and loaded(folder) and (STATE/'curl-status.txt').is_file():
-                status=(STATE/'curl-status.txt').read_text()
-                if skeleton_ready(status) and (STATE/'curl-status.txt').stat().st_mtime>=started and (STATE/'ui-heartbeat.txt').stat().st_mtime>=started:return
+            stage='wait-remove' if uninstall else 'wait-panel'
+            if not uninstall and loaded(folder) and (STATE/'ui-heartbeat.txt').stat().st_mtime>=started:
+                stage='wait-status'
+                status_path=STATE/'curl-status.txt'
+                if status_path.is_file() and status_path.stat().st_mtime>=started:
+                    status=status_path.read_text()
+                    if skeleton_ready(status):
+                        trace('startup-ready',0,int((time.monotonic()-begin)*1000))
+                        return
+                    stage='wait-link' if 'linked=true' not in status.split() else 'wait-refs'
+        if stage!=previous:
+            trace(stage,0,int((time.monotonic()-begin)*1000))
+            previous=stage
         time.sleep(1)
-    trace('heartbeat',1,40000,'failed')
+    elapsed=int((time.monotonic()-begin)*1000)
+    trace(stage,124,elapsed,'timeout')
+    trace('heartbeat',1,elapsed,'failed')
     raise Problem('verify')
 
 def extract(tmp,body,expected):
@@ -214,6 +235,33 @@ def valid_settings():
             and (not profile.exists() or (not profile.is_symlink() and profile.stat().st_size<=4096
                                            and valid_profile(profile.read_bytes()))))
 
+def reference_pending():
+    if not (STATE/'reference-pending').is_file():return False
+    try:
+        return 'refs_ready=true' not in (STATE/'curl-status.txt').read_text().split() or not valid_reference(STATE/'reference.bin')
+    except OSError:
+        return True
+
+def reference_details():
+    # Only copy fixed-format records, never terminal output or hand data.
+    path=STATE/'reference-status.txt'
+    try:
+        records=path.read_bytes().splitlines()[:64] if path.is_file() and not path.is_symlink() and path.stat().st_size<=4096 else []
+    except OSError:
+        records=[]
+    if records:
+        try:trace('ref-age',min(999999,max(0,int(time.time()-path.stat().st_mtime))))
+        except OSError:pass
+        for line in records:
+            match=re.fullmatch(rb'FFT1 (ref-[a-z0-9-]{1,26}) (-?\d{1,6}) (\d{1,6}) (ok|invalid|openvr|poses|timeout|os)',line)
+            if match:trace(*(v.decode('ascii') for v in match.groups()))
+    pending=reference_pending()
+    if pending:
+        if valid_reference(STATE/'reference.bin'):trace('ref-wait-ack')
+        trace('ref-pending')
+    elif valid_reference(STATE/'reference.bin'):trace('ref-cached')
+    return pending
+
 def current_install(rid):
     # Failure here is a repair request, never a reason to reject an upgrade.
     try:
@@ -226,7 +274,8 @@ def current_install(rid):
         manifest=json.loads((ROOT/'dashboard.vrmanifest').read_text())
         app=manifest['applications'][0]
         launcher=ROOT/'dashboard-launch'
-        return bool(folder and version==VERSION and valid_reference(ref) and valid_settings()
+        return bool(folder and version==VERSION and (valid_reference(ref) or (
+                        not ref.exists() and (STATE/'reference-pending').is_file() and 'reference.py' in json.loads((folder/'payload.json').read_text()))) and valid_settings()
                     and launcher.is_file() and not launcher.is_symlink() and os.access(launcher,os.X_OK)
                     and 'launch-frame-release.py' in launcher.read_text()
                     and app['app_key']=='frame.finger.correction.release'
@@ -261,7 +310,10 @@ def inspect(action):
         info.update(current=current_install(meta.get('release')),paired=peer_ready(meta))
         trace('current' if info['current'] else ('legacy' if present else 'fresh'))
         trace('paired' if info['paired'] else 'unpaired')
-        if info['current']:info['version']=VERSION
+        if info['current']:
+            info['running']=loaded(ROOT/'releases'/meta['release'])
+            info['version']=VERSION
+            info['refs_pending']=reference_details()
         return info
     try:
         folder,version=check_release()
@@ -270,7 +322,7 @@ def inspect(action):
             return dict(info,version=version,repair=True)
     except (Problem,OSError,ValueError,KeyError,TypeError,AttributeError,RuntimeError):
         return dict(info,version='unknown',repair=True)
-    return dict(info,version=version,disabled=DISABLED.exists(),running=loaded(folder),steam=active())
+    return dict(info,version=version,disabled=DISABLED.exists(),running=loaded(folder),steam=active(),refs_pending=reference_details() if folder else False)
 
 def dashboard(tmp,action):
     # Never run code from an old or incomplete installation.
@@ -378,9 +430,9 @@ def quarantine_settings(old,names):
     trace('quarantine')
 
 def prepare(tmp,keep):
-    # Check the entire new release and acquire usable poses before detaching anything.
+    # Check the new release. Pose acquisition is best effort and may be deferred.
     files=json.loads((tmp/'payload.json').read_text())
-    require({'frame-release-dashboard','stage-frame-release.py','driver_frame_finger_standalone.so',
+    require({'reference.py','frame-release-dashboard','stage-frame-release.py','driver_frame_finger_standalone.so',
              'launch-frame-release.py','frame-finger-settings-beta'} <= files.keys(),'archive')
     for name,h in files.items():
         p=tmp/name
@@ -390,11 +442,18 @@ def prepare(tmp,keep):
     if keep and valid_reference(ref):
         trace('reuse')
         return rid,ref.read_bytes()
+    trace('ref-invalid' if ref.exists() else 'ref-missing')
     with tempfile.TemporaryDirectory() as folder:
         target=Path(folder)/'reference.bin'
-        result=call('python3',str(tmp/'reference.py'),str(target),timeout=35)
-        require(result.returncode==0 and valid_reference(target),'reference')
-        return rid,target.read_bytes()
+        try:
+            result=call('python3',str(tmp/'reference.py'),str(target),timeout=6)
+            if result.returncode==0 and valid_reference(target):
+                return rid,target.read_bytes()
+            if result.returncode==0:trace('ref-validate',-1,0,'invalid')
+        except (sp.TimeoutExpired,OSError):
+            pass
+    trace('ref-deferred')
+    return rid,None
 
 def restore_settings(old,reference,allowed):
     STATE.mkdir(parents=True,exist_ok=True)
@@ -419,7 +478,7 @@ def restore_settings(old,reference,allowed):
                 if type(value) is int and 0<=value<=14 and value&3!=3:mode=raw
             except (KeyError,TypeError,ValueError):pass
     save(STATE/'curl-mode.txt',mode)
-    if reference is not None:save(STATE/'curl-fresh-install',b'')
+
 
 def sync_service():
     unit=HOME/'.config/systemd/user/framecurl-auto.service'
@@ -439,8 +498,9 @@ def clean_install(tmp,permit,remove=False,verify=False):
         keep,uncertain=settings_plan()
         rid=None
         if not remove:
+            manifest=json.loads((tmp/'payload.json').read_text())
+            if current_install(hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()):return False
             rid,reference=prepare(tmp,'reference.bin' in keep)
-            if current_install(rid):return False
         require(permit or not streaming(),'stream')
         registered=registrations()
         had_dashboard=(ROOT/'dashboard.vrmanifest').exists()
@@ -471,6 +531,8 @@ def clean_install(tmp,permit,remove=False,verify=False):
             else:
                 staging=True
                 restore_settings(moved.get(STATE) if keep else None,reference,keep)
+                save(STATE/'curl-fresh-install',b'')
+                if reference is None:save(STATE/'reference-pending',b'1')
                 trace('keep-settings' if keep else 'reset-settings')
                 trace('settings')
                 result=call('sh',str(tmp/'install.sh'),'--dashboard','--driver',timeout=100)
@@ -557,10 +619,10 @@ def manage(action,permit,expected):
         if action=='uninstall':
             kept=clean_install(tmp,permit,remove=True,verify=True)
         elif action=='install':
-            if not clean_install(tmp,permit,verify=True):return dict(version=VERSION,unchanged=True)
+            if not clean_install(tmp,permit,verify=True):return dict(version=VERSION,unchanged=True,refs_pending=reference_details())
         else:
             pending=STATE/'pending-restart'
-            if not DISABLED.exists() and loaded(folder) and not pending.exists():return dict(version=version,unchanged=True)
+            if not DISABLED.exists() and loaded(folder) and not pending.exists():return dict(version=version,unchanged=True,refs_pending=reference_details())
             disabled=DISABLED.read_bytes() if DISABLED.exists() else None
             previous=(STATE/'curl-mode.txt').read_bytes()
             save(pending,b'1')
@@ -582,7 +644,7 @@ def manage(action,permit,expected):
                     save(STATE/'curl-mode.txt',previous)
                     close_panel()
                 raise
-        return dict(version=check_release()[1],restarted=True,kept=kept)
+        return dict(version=check_release()[1],restarted=True,kept=kept,refs_pending=reference_details() if action!='uninstall' else False)
 
 def main():
     os.umask(0o077)
@@ -595,6 +657,7 @@ def main():
         if not clean_install(Path(__file__).resolve().parent,False,verify=sys.argv[1]=='local-restart'):
             print('已是当前版本，跳过安装。')
             sys.exit(10)
+        if reference_details():print('参考姿态暂不可用。先使用原生手骨，调校应用运行时将自动重试。')
         return
     try:
         action,allow,digest_arg=sys.argv[1:]

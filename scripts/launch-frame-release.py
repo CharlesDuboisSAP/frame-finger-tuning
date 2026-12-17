@@ -14,7 +14,7 @@ import sys
 
 sys.dont_write_bytecode = True
 FRAME_FINGER_PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
-FRAME_FINGER_VERSION = '0.5.8'
+FRAME_FINGER_VERSION = '0.5.9'
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--version', action='store_true')
@@ -32,7 +32,7 @@ if not re.fullmatch(r'[a-f0-9]{64}', selected) or release != root / 'releases' /
 manifest = json.loads((release / 'payload.json').read_text())
 if hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest() != selected:
     parser.error('Release manifest does not match selection')
-for name in ('frame-standalone-session.py', 'frame-finger-beta-agent.py',
+for name in ('reference.py', 'frame-standalone-session.py', 'frame-finger-beta-agent.py',
              'frame-finger-settings-beta', 'driver_frame_finger_standalone.so'):
     path = release / name
     if path.is_symlink():
