@@ -182,7 +182,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n=='smoothing.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
@@ -294,6 +294,18 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(m.skeleton_ready('mode=13 linked=true refs_ready=true'))
         (m.STATE/'reference.bin').write_bytes(bytes(3968))
         self.assertFalse(m.skeleton_ready('mode=13 linked=true'))
+
+    def test_smoothing_endpoints_survive_repair_and_reinstall(self):
+        self.run_action('install')
+        f=m.STATE/'smoothing.txt'
+        for n in [0,40,100]:
+            f.write_text(str(n))
+            (m.ROOT/'dashboard-launch').unlink()
+            self.run_action('install')
+            self.assertEqual(f.read_text(),str(n))
+            self.run_action('uninstall')
+            self.run_action('install')
+            self.assertEqual(f.read_text(),str(n))
 
     def test_changed_language_keeps_other_files(self):
         self.run_action('install')

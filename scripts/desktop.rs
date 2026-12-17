@@ -1303,7 +1303,10 @@ pub fn open(args: &[String]) -> io::Result<()> {
     } else {
         pc_manage::State::Current
     };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))
+        .map_err(io::Error::other)?;
     let mut viewport = e::ViewportBuilder::default()
+        .with_icon(icon)
         .with_inner_size([848., if language::code() == "ja" { 910. } else { 855. }])
         .with_min_inner_size([760., 610.]);
     if preview.is_some() {

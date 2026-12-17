@@ -2,19 +2,21 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v0.5.7](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v0.5.8](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## 0.5.7 更新
+## 0.5.8 · 手指平滑
 
-- 首页新增 **仅管理电脑 → 安装 / 更新**，无需连接头显即可更新电脑驱动和同步程序。电脑 SteamVR 运行时，更新后重启即可。此区域的「卸载驱动」会停止同步，保留配对和头显校准。
-- 修复旧电脑驱动仍在运行时，游戏内手骨正常但面板不刷新的问题。面板按每只手成功提交的记录显示同步状态，频率表示同步程序的发送速度。
-- 修复左右手型号名称不同时右手无法识别的问题，改进头显升级失败后的恢复流程。
+打开头显里的 **快速校准** 或 **精细调节**，在底部点击或拖动「手指平滑」。松开即保存，双手共用。使用此功能请通过 0.5.8 安装程序更新头显。
 
-Windows 程序内置的头显驱动为 **0.5.6**，查询时显示该版本属于正常情况。首次配对或需要更新头显同步服务时，请使用「驱动安装与配对」下的 **一键安装**。损坏或来源不明的设置会单独备份到头显的 `~/.local/share/frame-finger-recovery-*`。
+- **0%** 直接使用校准、分指修正后的输入，关闭手指平滑。要看未经校准的传感器读数，请看蓝条。
+- **40%** 为默认值。手指静止时抑制抖动，快速动作时加快跟随。
+- **100%** 平滑最强，响应也最慢。觉得动作跟手性不足时向左调。
+
+平滑作用于开启映射的手指和拇指空间位置。校准采样、原生输入和 PC 同步的 100 Hz 插值保持不变。算法参考 [Roy Controller Finger Smoother](https://github.com/ShigemoriYuuya/roy-controller-finger-smoother/tree/6a57896f0f09611c76be835c1b159e6c5fd28917) 的 One Euro 思路，在头显端对每指目标量独立滤波，再计算手骨。
 
 ## 第一次使用
 

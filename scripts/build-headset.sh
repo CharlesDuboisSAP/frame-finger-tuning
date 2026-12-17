@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 out=build/community-arm64
 mkdir -p "$out"
 stage=$(mktemp -d "$out/run.XXXXXXXX")
-for check in frame-steady-zero-test frame-finger-bank-test frame-learn-result-test test-separation frame-settings-profile-test frame-settings-compat-test finger-deadzone-test; do
+for check in finger-smoothing-test frame-steady-zero-test frame-finger-bank-test frame-learn-result-test test-separation frame-settings-profile-test frame-settings-compat-test finger-deadzone-test; do
   g++ -std=c++17 -Wall -Wextra -Werror -O2 "src/correction/$check.cpp" -o "$stage/$check"
   "$stage/$check"
 done

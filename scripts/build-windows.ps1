@@ -35,7 +35,20 @@ try {
     Confirm-FrameBuildStep 'PC driver'
     cargo build --offline --locked --release --bin FrameCurlAuto
     Confirm-FrameBuildStep 'Automatic relay'
-    cargo build --offline --locked --release --bin FrameFingerTuning
+    # Only the foreground app needs an Explorer icon. Do not change the receiver or driver.
+    $rc = (Get-Command rc.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if (-not $rc) {
+        $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10
+        if (-not $kits) { $kits = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10' }
+        $rc = Get-ChildItem -Path (Join-Path $kits 'bin\*\x64\rc.exe') -File -ErrorAction SilentlyContinue |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $rc) { throw 'Windows SDK resource compiler (rc.exe) not found.' }
+    $res = Join-Path $dist 'FrameFingerTuning.res'
+    & $rc /nologo /fo $res assets/app.rc
+    Confirm-FrameBuildStep 'Windows icon'
+    cargo rustc --offline --locked --release --bin FrameFingerTuning -- -C "link-arg=$res"
     Confirm-FrameBuildStep 'Launcher'
     if (-not $SkipTests) {
         cargo test --offline --locked --release

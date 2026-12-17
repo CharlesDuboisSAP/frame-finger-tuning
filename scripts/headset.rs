@@ -810,7 +810,7 @@ mod tests {
     }
     #[test]
     fn version_and_links() {
-        assert!(MANAGER.contains("VERSION = '0.5.6'"));
+        assert!(MANAGER.contains(&format!("VERSION = '{}'", env!("CARGO_PKG_VERSION"))));
         assert_eq!(
             GUIDE,
             "https://partner.steamgames.com/doc/steamhardware/steamframe/setup"

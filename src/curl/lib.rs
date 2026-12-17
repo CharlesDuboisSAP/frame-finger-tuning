@@ -4,6 +4,7 @@ mod controller;
 mod filter;
 mod poses;
 mod separation;
+mod smoothing;
 mod thumb;
 static REF: OnceLock<[Hand; 4]> = OnceLock::new();
 static MODE: AtomicU32 = AtomicU32::new(0);
@@ -20,6 +21,12 @@ pub extern "C" fn framecurl_live(active: bool) {
         thumb::clear(0);
         thumb::clear(1);
         channels::reset();
+        for i in 0..2 {
+            METER_TIME[i].store(0, Release);
+            if let Ok(mut cache) = CACHE[i].try_lock() {
+                *cache = None;
+            }
+        }
     }
 }
 fn get_refs() -> Option<[Hand; 4]> {
@@ -31,7 +38,7 @@ fn get_refs() -> Option<[Hand; 4]> {
     (h.iter().all(valid) && (0..2).all(|s| filter::angle(h[s * 2][8], h[s * 2 + 1][8]) > 65.))
         .then_some(h)
 }
-use filter::{advance, valid, Bone, Hand};
+use filter::{valid, Bone, Hand};
 use std::{
     ffi::{c_char, c_void, CStr},
     fs,
@@ -96,6 +103,7 @@ pub extern "C" fn framecurl_hands(mask: u32) {
         .enumerate()
     {
         if lost & (1 << side) != 0 {
+            METER_TIME[side].store(0, Release);
             channels::clear_device(id);
             thumb::clear(side);
             if let Ok(mut cache) = CACHE[side].try_lock() {
@@ -104,7 +112,15 @@ pub extern "C" fn framecurl_hands(mask: u32) {
         }
     }
 }
-static SPEED: AtomicU32 = AtomicU32::new(0);
+static SMOOTHING: AtomicU32 = AtomicU32::new(40);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_smoothing(percent: u32) {
+    if percent <= 100 {
+        SMOOTHING.store(percent, Release);
+    }
+}
+static METER_VALUES: [[AtomicU32; 5]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 5] }; 2];
+static METER_TIME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static CALLS: AtomicU64 = AtomicU64::new(0);
 // Only successful submissions for the matching live controller advance this counter.
 #[cfg_attr(not(test), no_mangle)]
@@ -127,6 +143,8 @@ struct History {
     handle: u64,
     hand: Hand,
     raw: Hand,
+    tracking: smoothing::Tracking,
+    mode: u32,
 }
 static CACHE: [Mutex<Option<History>>; 2] = [const { Mutex::new(None) }; 2];
 fn thumb_settings(txt: &str) -> Option<[(f32, f32); 2]> {
@@ -190,8 +208,19 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
                 dest[42 + side] = (p.contact * 1000.).round() as i32;
             }
         }
+        let last = METER_TIME[side].load(Acquire);
         for j in 0..5 {
-            for (k, v) in [level.raw[j], level.mapped[j], level.target[j]]
+            let current = f32::from_bits(METER_VALUES[side][j].load(Relaxed));
+            let shown = if last > 0
+                && ms().saturating_sub(last) < 120
+                && level.target[j].is_some()
+                && current.is_finite()
+            {
+                Some(current)
+            } else {
+                level.target[j].or(level.mapped[j])
+            };
+            for (k, v) in [level.raw[j], shown, level.target[j]]
                 .into_iter()
                 .enumerate()
             {
@@ -279,17 +308,12 @@ pub unsafe extern "C" fn framecurl_frame() {
             let _ = REF.set(poses);
         }
     }
-    let speed = if mode == 0 || REF.get().is_none() {
-        0
-    } else {
-        490
-    };
+    let smoothing = SMOOTHING.load(Acquire);
     if mode & 8 == 0 {
         thumb::clear(0);
         thumb::clear(1);
     }
     MODE.store(mode, Release);
-    SPEED.store(speed, Release);
     let cnt = COUNTS.each_ref().map(|v| v.load(Relaxed));
     let peak = LARGEST.each_ref().map(|v| v.load(Relaxed));
     let active = API.load(Acquire) as *const Input005;
@@ -324,20 +348,20 @@ pub unsafe extern "C" fn framecurl_frame() {
         ),
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
-    report(&format!("mode={mode} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} speed={speed} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    report(&format!("mode={mode} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
     CALLS.fetch_add(1, Relaxed);
     let pass = || orig(this, h, range, bones, n);
     let id = (h >> 32) as u32;
-    let speed = SPEED.load(Acquire);
+    let mode = MODE.load(Acquire);
     if SESSION.load(Acquire) <= ms()
         || range != 1
         || n != 31
         || id == 0
         || id >= 64
-        || speed == 0
+        || mode == 0
         || bones.is_null()
         || !bones.is_aligned()
     {
@@ -368,8 +392,8 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         drop(slot);
         return pass();
     };
-    let level = channels::levels(id as usize, MODE.load(Acquire));
-    let target = level.target;
+    let level = channels::levels(id as usize, mode);
+    let mut target = level.target;
     if target[0].is_none()
         || !slot.as_ref().is_some_and(|s| {
             s.handle == h && now.saturating_duration_since(s.when).as_secs_f32() < 1.
@@ -382,41 +406,25 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         drop(slot);
         return pass();
     }
+    let mut point = if target[0].is_some() {
+        thumb::location(side, level.signal, level.contact, true)
+    } else {
+        None
+    };
+    let previous = slot.as_ref().filter(|s| s.handle == h && s.mode == mode);
+    let dt = previous.map_or(0., |s| now.saturating_duration_since(s.when).as_secs_f32());
+    let mut tracking = previous.map(|s| s.tracking).unwrap_or_default();
+    tracking.apply(&mut target, &mut point, dt, SMOOTHING.load(Acquire));
     poses::pose(
         &mut output,
         &reference[side * 2],
         &reference[side * 2 + 1],
         target,
     );
-    if target[0].is_some() {
-        if let Some(p) = thumb::location(side, level.signal, level.contact, true) {
-            thumb::apply(&mut output, p);
-        }
+    if let Some(p) = point {
+        thumb::apply(&mut output, p);
     }
-    if let Some(old) = slot.as_ref().filter(|s| s.handle == h) {
-        let dt = now.saturating_duration_since(old.when).as_secs_f32();
-        let (filtered, _) = advance(&old.hand, &output, dt, speed as f32);
-        output = filtered;
-        for (j, base) in [6, 11].into_iter().enumerate() {
-            if target[j + 1].is_none() {
-                output[base..base + 5].copy_from_slice(&raw[base..base + 5]);
-                output[27 + j] = raw[27 + j];
-            }
-        }
-        if dt < 0.09 {
-            for (finger, start, end) in [(0, 2, 6), (3, 16, 21), (4, 21, 26)] {
-                if target[finger].is_some() {
-                    let t = if finger == 0 && MODE.load(Acquire) & 8 != 0 {
-                        thumb::follow(dt, level.contact)
-                    } else {
-                        1. - (-dt / 0.024).exp()
-                    };
-                    for i in (start..end).chain(std::iter::once(26 + finger)) {
-                        output[i] = filter::blend(old.hand[i], output[i], t);
-                    }
-                }
-            }
-        }
+    if let Some(old) = previous {
         for j in 0..2 {
             if target[j + 1].is_some() {
                 COUNTS[2 + side * 2 + j].fetch_add(1, Relaxed);
@@ -438,10 +446,16 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         handle: h,
         hand: output,
         raw: *raw,
+        tracking,
+        mode,
     });
     drop(slot);
     let rc = orig(this, h, range, output.as_ptr(), n);
     if rc == 0 {
+        for (dest, v) in METER_VALUES[side].iter().zip(target) {
+            dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+        }
+        METER_TIME[side].store(ms(), Release);
         COUNTS[side].fetch_add(1, Relaxed);
     }
     rc
@@ -539,7 +553,7 @@ pub unsafe extern "C" fn framecurl_init(ctx: P) -> i32 {
 }
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn framecurl_cleanup() {
-    SPEED.store(0, Release);
+    MODE.store(0, Release);
     PROPS.store(0, Release);
     let p = API.swap(0, AcqRel) as *const Input005;
     if !p.is_null() {

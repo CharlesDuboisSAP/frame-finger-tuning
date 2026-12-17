@@ -2,19 +2,21 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v0.5.7 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Download v0.5.8 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## What's new in 0.5.7
+## 0.5.8 · Finger smoothing
 
-- Use **PC only → Install / update** to update the Windows driver and sync app without connecting to the headset. Restart PC SteamVR afterward if it was running. **PC only → Uninstall** stops sync and keeps pairing and headset calibration.
-- Fixed the status panel when older PC drivers are still running. The panel checks each hand’s successful submissions. The rate shows relay output.
-- Fixed right-hand tracking with mixed controller names and improved recovery after a failed headset update.
+Update the headset with the 0.5.8 installer. Tap or drag **Smoothing** at the bottom of Quick calibration or Fine tuning. The setting applies to both hands and saves on release.
 
-The Windows app includes headset driver **0.5.6**. This is the expected version. For first-time pairing or to update the headset relay, use **Install / update** under **Drivers and pairing**. Damaged or unrecognized settings are stored separately in `~/.local/share/frame-finger-recovery-*` on the headset.
+- **0%** bypasses smoothing. Calibration and finger separation still apply. Blue bars show raw readings.
+- **40%** is the default. The filter reduces jitter at rest and responds faster during movement.
+- **100%** smooths the most and responds more slowly. Move left for less lag.
+
+The headset filters each mapped finger and thumb position before generating the skeleton. Calibration samples, native fingers and the PC relay’s 100 Hz interpolation are unchanged. The [Rust implementation](src/curl/smoothing.rs) uses the One Euro approach inspired by [Roy Controller Finger Smoother](https://github.com/ShigemoriYuuya/roy-controller-finger-smoother/tree/6a57896f0f09611c76be835c1b159e6c5fd28917).
 
 ## Install once
 

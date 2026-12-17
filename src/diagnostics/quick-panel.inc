@@ -30,6 +30,5 @@ if(!onlyMeters){
     guide::action(cr,buttons,105,26,970,410,63,autoLaunch?tr(cj("随 SteamVR 启动 · 已开","SteamVR と同時に起動 · オン"),"Auto-start · On"):tr(cj("随 SteamVR 启动 · 已关","SteamVR と同時に起動 · オフ"),"Auto-start · Off"),autoLaunch?2:0);
     guide::action(cr,buttons,102,910,970,264,63,exitArmed?tr(cj("确认退出","終了を確定"),"Confirm quit"):tr(cj("退出应用","アプリを終了"),"Quit app"),exitArmed?2:0);
     guide::action(cr,buttons,702,455,970,436,63,tr(cj("分指校准  ·  无名指与小指","薬指と小指の連動を調整"),"Calibrate ring & pinky"));
-    guide::fit(cr,28,1082,1132,19,tr(cj("退出应用会停止调校。只想回到游戏时，请收起 SteamVR 面板。","終了すると補正が停止します。ゲームに戻るにはダッシュボードを閉じてください。"),"Quitting stops tracking. Hide SteamVR to keep calibration running."),.65,.75,.84,true);
 }
 guide::meters(cr,chinese,live);

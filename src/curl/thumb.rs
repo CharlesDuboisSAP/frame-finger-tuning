@@ -113,12 +113,6 @@ fn estimate(signal: V, contact: f32, centres: [i8; 3]) -> Point {
         contact,
     }
 }
-pub fn follow(dt: f32, contact: f32) -> f32 {
-    // Ease the joints open on lift. Lateral position is retained independently.
-    let u = ((contact - 0.04) / 0.22).clamp(0., 1.);
-    let tau = 0.043 - 0.023 * u * u * (3. - 2. * u);
-    1. - (-dt / tau).exp()
-}
 pub fn location(side: usize, signal: V, contact: f32, record: bool) -> Option<Point> {
     let a = CENTRES[side].load(Acquire).to_le_bytes();
     if a[0] != 1 {
@@ -243,9 +237,6 @@ mod tests {
         let d = [-16, -2, 25];
         let p = estimate([0.172, 1., 0.], 1., d);
         assert!((p.lateral + 2.).abs() < 0.01);
-        let f = follow(0.01, 0.);
-        assert!(f > 0.0 && f < follow(0.01, 1.));
-        assert!((1. - f).powi(20) < 0.011);
     }
     #[test]
     fn settings() {

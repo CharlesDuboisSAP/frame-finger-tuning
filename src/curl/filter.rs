@@ -30,7 +30,8 @@ pub fn blend(a: Bone, b: Bone, t: f32) -> Bone {
         q: q.map(|x| x / norm),
     }
 }
-/// Speed limit in degrees/second. Increase it for deliberate full-grip movement.
+#[allow(dead_code)]
+/// Legacy replay only. Speed limit in degrees/second. Increase it for deliberate full-grip movement.
 pub fn advance(old: &Hand, goal: &Hand, dt: f32, dps: f32) -> (Hand, [bool; 2]) {
     let mut out = *goal;
     let mut changed = [false; 2];

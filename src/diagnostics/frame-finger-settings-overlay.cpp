@@ -1,5 +1,6 @@
 #include <openvr.h>
 #include "../correction/live-meters.hpp"
+#include "../correction/finger-smoothing.hpp"
 #include "panel-texture.hpp"
 #include "../correction/finger-separation.hpp"
 #include "../correction/frame-settings-profile.hpp"
@@ -324,6 +325,11 @@ int main(int argc,char** argv){
     uint64_t heartbeatSequence=0,profileRevision=1;auto nextHeartbeat=start;
 #ifdef FRAME_UI_ALL_FINGERS_BETA
     live_meter::Bus meterBus;
+    const auto smoothingPath=directory+"/smoothing.txt";
+    int smoothing=finger_smoothing::load(smoothingPath),savedSmoothing=smoothing;
+    bool draggingSmoothing=false;
+    auto sliderDevice=vr::k_unTrackedDeviceIndexInvalid;
+    meterBus.setSmoothing(smoothing);
     live_meter::Samples live{};live.fill(-1);
     uint64_t liveStamp=0;
     const auto zonePath=directory+"/thumb-space.txt";
@@ -351,6 +357,21 @@ int main(int argc,char** argv){
     auto noticeUntil=guide::Time{};auto nextProgress=noticeUntil;auto singleStart=noticeUntil;
     std::string previousMessage=message;
     const auto toast=[&](std::string info){message=std::move(info);previousMessage=message;noticeUntil=live_meter::Clock::now()+std::chrono::seconds(5);dirty=true;};
+    const auto setSmoothing=[&](double x){
+        if(!std::isfinite(x))return;
+        const int value=finger_smoothing::percent(x);
+        if(value!=smoothing){smoothing=value;meterBus.setSmoothing(smoothing);dirty=true;}
+    };
+    const auto finishSmoothing=[&]{
+        draggingSmoothing=false;dirty=true;
+        if(savedSmoothing==smoothing)return;
+        if(finger_smoothing::save(smoothingPath,smoothing))savedSmoothing=smoothing;
+        else{
+            smoothing=savedSmoothing;meterBus.setSmoothing(smoothing);
+            toast(chinese?cj("平滑设置保存失败，已恢复原值。","保存できないため元の値に戻しました。"):"Could not save smoothing. Previous value restored.");
+        }
+        dirty=true;
+    };
     bool thumbFull=false,partialDirty=false,wasVisible=false;
     auto thumbAt=live_meter::Clock::time_point{};
     auto nextDisplay=thumbAt,nextHousekeeping=thumbAt;
@@ -465,6 +486,7 @@ int main(int argc,char** argv){
         auto heartbeatNow=std::chrono::steady_clock::now();
 #ifdef FRAME_UI_ALL_FINGERS_BETA
         const bool meterVisible=overlay->IsOverlayVisible(cleanup.main);
+        if(!meterVisible&&draggingSmoothing)finishSmoothing();
         if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;meterBus.visible(meterVisible);}
         if(meterVisible&&heartbeatNow>=nextDisplay){
             nextDisplay=heartbeatNow+std::chrono::milliseconds(15);
@@ -674,7 +696,22 @@ int main(int argc,char** argv){
         }
         while(overlay->PollNextOverlayEvent(cleanup.main,&event,sizeof(event))){
             if(event.eventType==vr::VREvent_Quit){running=0;continue;}
-            if(event.eventType!=vr::VREvent_MouseButtonUp||event.data.mouse.button!=vr::VRMouseButton_Left)continue;
+            if(event.eventType==vr::VREvent_MouseMove){
+                if(draggingSmoothing&&event.trackedDeviceIndex==sliderDevice)setSmoothing(event.data.mouse.x);
+                continue;
+            }
+            if((event.eventType!=vr::VREvent_MouseButtonUp&&event.eventType!=vr::VREvent_MouseButtonDown)
+                ||event.data.mouse.button!=vr::VRMouseButton_Left)continue;
+            if(draggingSmoothing&&event.trackedDeviceIndex!=sliderDevice)continue;
+            const bool canSlide=meterVisible&&!pairPage&&pairStep<0&&!thumbCapture&&!batchPrepareUntil&&!fullTouchAt&&pendingLearnId.empty();
+            const bool overSlider=canSlide&&finger_smoothing::hit(event.data.mouse.x,height-event.data.mouse.y);
+            if(event.eventType==vr::VREvent_MouseButtonDown){
+                if(overSlider){sliderDevice=event.trackedDeviceIndex;draggingSmoothing=true;dirty=true;setSmoothing(event.data.mouse.x);}
+                continue;
+            }
+            if(draggingSmoothing||overSlider){
+                setSmoothing(event.data.mouse.x);finishSmoothing();continue;
+            }
             double x=event.data.mouse.x,y=height-event.data.mouse.y;
             for(const auto& button:buttons)if(x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h){
                 int action=button.action;
@@ -1207,8 +1244,6 @@ int main(int argc,char** argv){
             button(374,910,308,402,(curlMode&4)?(chinese?cj("无名指和小指  ·  电容","薬指と小指 · 静電容量"):"Ring + pinky  ·  Caps"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
             button(694,910,258,403,(curlMode&8)?(chinese?cj("拇指  ·  电容估算","親指 · 推定"):"Thumb  ·  Estimated"):(chinese?cj("拇指  ·  原生","親指 · 標準"):"Thumb  ·  Native"));
             button(965,910,203,404,chinese?cj("恢复原生手骨","標準の手に戻す"):"Reset skeleton");
-            text(cr,34,999,18,chinese?cj("纯电容使用补偿输出。混合模式保留 40% 按压行程。按三路电容估算拇指位置，± 调整各区中心。","混合モードは押し込みを 40% 使用します。親指の位置は 3 か所から推定し、± で調整します。"):
-                 "Capacitive mode uses the output. Hybrid reserves 40% for press. Adjust pad centres in mm. Tap a blue bar for deadzone.");
 #endif
             button(865,742,305,210,resetConfirmUntil?(chinese?cj("确认清空","消去を確定"):"Confirm reset"):
                 (chinese?cj("清空死区和满触","不感帯と最大値を消去"):"Reset deadzones and full touch"));
@@ -1250,6 +1285,8 @@ int main(int argc,char** argv){
                 guide::modal(cr,buttons,phase,chinese,isFull,target,(pairStep>=0||phase.preparing||fullTouchAt||(thumbCapture&&thumbCapture!=3&&!batchLearning))?701:-1,pairStep);
             }
             cairo_restore(cr);
+            if(!onlyMeters&&!pairPage&&!phase.busy)
+                guide::smoothingSlider(cr,chinese,smoothing,draggingSmoothing);
             if(!texture.update(cleanup.surface,onlyMeters,quickPage)){std::cerr<<"Could not update the panel texture\n";return 1;}
             auto result=texture.submit(*overlay,cleanup.main);
             if(result!=vr::VROverlayError_None){std::cerr<<"SetOverlayTexture failed: "<<int(result)<<'\n';return 1;}
@@ -1267,6 +1304,7 @@ int main(int argc,char** argv){
         if(show){overlay->ShowDashboard(overlayKey);show=false;}
         std::this_thread::sleep_until(heartbeatNow+std::chrono::milliseconds(meterVisible?16:75));
     }
+    if(draggingSmoothing)finishSmoothing();
     meterBus.visible(false);
     if(!trialId.empty())requestTrial(directory,false,profile.fingers[3].threshold);
     writeHeartbeat(directory,0,0,0,0);

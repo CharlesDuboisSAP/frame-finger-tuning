@@ -2,19 +2,21 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v0.5.7 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.7/FrameFingerTuning-0.5.7.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Windows x64 版 v0.5.8 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Steam Frame 純正コントローラーの静電容量センサーを使い、両手の指を滑らかに曲げ伸ばしできるようにします。ヘッドセット内で 10 本の指を調整できます。単体で遊ぶ場合も、Steam Link 経由で手の骨格入力に対応した PCVR ゲームを遊ぶ場合も使用できます。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
-## 0.5.7 の変更点
+## 0.5.8 · 指の平滑化
 
-- ホームの **PC のみ → 導入・更新** から、ヘッドセットに接続せずに PC ドライバーと同期アプリを更新できます。PC の SteamVR が起動中なら更新後に再起動してください。ここで「削除」を選ぶと同期が停止し、ペアリングと調整値は残ります。
-- 旧 PC ドライバーでゲーム内の手が動いていても同期状態が更新されない問題を修正しました。左右別に送信の成功を確認し、周波数には中継アプリの送信レートを表示します。
-- 左右の型名が異なる場合の右手認識と、ヘッドセット更新失敗時の復元を改善しました。
+0.5.8 のインストーラーでヘッドセットを更新してください。「簡単キャリブレーション」または「詳細設定」の下にある **指の平滑化** をタップまたはドラッグします。両手に適用され、離すと保存されます。
 
-同梱のヘッドセットドライバーは **0.5.6** です。初回のペアリングやヘッドセットの同期サービスの更新には「ドライバーとペアリング」の **まとめて導入・更新** を使ってください。破損した設定や出所不明の設定はヘッドセットの `~/.local/share/frame-finger-recovery-*` に退避します。
+- **0%** は平滑化を無効にし、調整と指の連動補正を維持します。青いバーは生の入力です。
+- **40%** が初期値です。静止時の揺れを抑え、速い動きにはすばやく追従します。
+- **100%** は最も滑らかで、遅延も大きくなります。
+
+[参考プロジェクト](https://github.com/ShigemoriYuuya/roy-controller-finger-smoother/tree/6a57896f0f09611c76be835c1b159e6c5fd28917) の One Euro 方式を参考に、骨格の生成前に指ごとの曲げ量と親指の位置を処理します。測定用データ、標準入力と PC 側の 100 Hz 補間は変更しません。
 
 ## 導入方法
 

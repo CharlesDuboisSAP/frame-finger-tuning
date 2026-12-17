@@ -68,7 +68,7 @@ inline bool learn(Window& w,std::vector<int> v,bool full){
  w=fresh;return true;
 }
 // Shared local data page. The writer never waits for a dashboard reader.
-struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[62];};
+struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[62];uint32_t smoothingPlusOne;};
 using Samples=std::array<int,62>;
 class Bus{
  Page* p=nullptr;
@@ -89,6 +89,12 @@ public:
  }
  ~Bus(){if(p)munmap(p,4096);}
  Bus(const Bus&)=delete;
+ // Zero means no panel has published a value. The driver also reads the saved
+ // setting at startup, so a hidden dashboard does not need to stay visible.
+ void setSmoothing(unsigned percent){
+  if(p&&percent<=100)__atomic_store_n(&p->smoothingPlusOne,percent+1,__ATOMIC_RELEASE);
+ }
+ unsigned smoothing()const{return p?__atomic_load_n(&p->smoothingPlusOne,__ATOMIC_ACQUIRE):0;}
  void visible(bool on){if(p)__atomic_store_n(&p->visibleUntil,on?stamp()+400000:0,__ATOMIC_RELEASE);}
  bool requested(uint64_t t){return p&&__atomic_load_n(&p->visibleUntil,__ATOMIC_ACQUIRE)>t;}
  void publish(const Samples& a,uint64_t t){

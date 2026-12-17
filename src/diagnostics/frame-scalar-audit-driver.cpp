@@ -1,6 +1,8 @@
 #include <limits>
 #ifdef FRAME_CURL
 #include "../correction/live-meters.hpp"
+#include "../correction/finger-smoothing.hpp"
+extern "C" void framecurl_smoothing(unsigned);
 extern "C" void framecurl_levels(int*,unsigned);
 extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
@@ -773,6 +775,7 @@ public:
         if(!context||active)return vr::VRInitError_Driver_Failed;
         active=true;
 #ifdef FRAME_CURL
+        framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
         framecurl_init(context);
 #endif
         vr::EVRInitError error=vr::VRInitError_None;
@@ -915,6 +918,15 @@ public:
         const auto at=live_meter::stamp();
         if(at>=nextMeter){
             nextMeter=at+8000;
+            // The slider uses the live-meter page during a drag. Refresh from
+            // disk when hidden so the final release survives a panel close.
+            static uint64_t nextSettingRead=0;
+            const auto encoded=bus.requested(at)?bus.smoothing():0;
+            if(encoded>=1&&encoded<=101)framecurl_smoothing(encoded-1);
+            else if(at>=nextSettingRead){
+                nextSettingRead=at+500000;
+                framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+            }
             if(bus.requested(at)){
                 live_meter::Samples levels;
                 framecurl_levels(levels.data(),levels.size());
