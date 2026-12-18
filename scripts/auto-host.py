@@ -46,6 +46,7 @@ def stream(conn,pid):
     ident=hello[4:20].hex()
     key=(BASE/'pairs'/ident).read_bytes()
     if len(key)!=32 or not hmac.compare_digest(key,hello[20:]):return
+    conn.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
     conn.settimeout(0.65)
     with sp.Popen([sys.executable,'-u',str(BASE/'send-hand.py')],stdout=sp.PIPE,bufsize=0) as p:
         try:

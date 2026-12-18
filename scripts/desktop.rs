@@ -25,6 +25,14 @@ fn address(v: &str) -> io::Result<Ipv4Addr> {
 fn file(p: &Path) -> String {
     fs::read_to_string(p).unwrap_or_default()
 }
+// Windows can expose a transient sharing violation as a status snapshot
+// is replaced. Retry once, never keep reporting an expired snapshot.
+fn snapshot(p: &Path) -> String {
+    match fs::read_to_string(p) {
+        Ok(s) if !s.is_empty() => s,
+        _ => file(p),
+    }
+}
 fn fresh(p: &Path, limit: u64) -> bool {
     p.metadata()
         .and_then(|m| m.modified())
@@ -38,36 +46,61 @@ fn get(s: &str, k: &str) -> String {
         .unwrap_or("")
         .into()
 }
-// 0.5.4 and earlier reported active poses and monotonic submission counters.
+// Compare consecutive driver snapshots. Older drivers only report counters.
+// Even on newer drivers a busy pose slot can briefly hide a successful submission.
 #[derive(Default, Clone, PartialEq)]
-struct LegacyCounters {
+struct SubmissionCounters {
     pid: u32,
     counts: [u64; 2],
     changed: [Option<Instant>; 2],
 }
-impl LegacyCounters {
+impl SubmissionCounters {
     fn read(&mut self, drv: &str, connected: bool, now: Instant) -> (u8, u8) {
-        if !connected || drv.contains("synced=") {
+        if !connected {
             *self = Self::default();
-            return submission_state(drv, connected);
+            return (0, 0);
         }
+        let reported = submission_state(drv, true);
+        let modern = drv.contains("synced=");
         let pair = |k: &str| drv.split_once(k)?.1.split_once(']')?.0.split_once(',');
         let Some((l, r)) = pair("submitted=[") else {
-            return (0, 0);
+            return reported;
         };
         let (Ok(left), Ok(right), Ok(pid)) = (
             l.trim().parse::<u64>(),
             r.trim().parse::<u64>(),
             get(drv, "pid=").parse::<u32>(),
         ) else {
-            return (0, 0);
+            return reported;
         };
         let Some((l, r)) = pair("active=[") else {
-            return (0, 0);
+            return reported;
         };
         let active = [l.trim() == "true", r.trim() == "true"];
-        let (mut rx, mut synced) = (0, 0);
+        let (mut rx, mut synced) = reported;
+        let mask = get(drv, "hands=")
+            .parse::<u8>()
+            .ok()
+            .filter(|m| *m <= 3)
+            .unwrap_or(0);
         for (i, n) in [left, right].into_iter().enumerate() {
+            if modern {
+                // An advancing counter confirms delivery only when the newest
+                // packet still contains this hand. Expire after one report.
+                if pid != self.pid || n < self.counts[i] || mask & (1 << i) == 0 {
+                    self.changed[i] = None;
+                } else if n > self.counts[i] {
+                    self.changed[i] = Some(now);
+                }
+                if self.changed[i]
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(400))
+                {
+                    rx |= 1 << i;
+                    synced |= 1 << i;
+                }
+                self.counts[i] = n;
+                continue;
+            }
             if self.pid != pid || n < self.counts[i] || !active[i] {
                 self.changed[i] = None;
             } else if n > self.counts[i] {
@@ -97,6 +130,8 @@ struct Monitor {
     hands: u8,
     received: u8,
     hz: Option<f32>,
+    direct: Option<bool>,
+    missed: u32,
     mode: u8,
     issue: String,
     driver: bool,
@@ -115,13 +150,30 @@ fn submission_state(drv: &str, connected: bool) -> (u8, u8) {
     let rx = bits("received=");
     (rx, rx & bits("synced="))
 }
+fn relay_rate(rates: &str, link: bool) -> Option<f32> {
+    if !link {
+        return None;
+    }
+    if get(rates, "hands=") == "0" {
+        return Some(0.);
+    }
+    let rate = get(rates, "valid_hz=");
+    (if rate.is_empty() {
+        get(rates, "output_hz=")
+    } else {
+        rate
+    })
+    .parse::<f32>()
+    .ok()
+    .filter(|v| v.is_finite() && (0.0..=1000.).contains(v))
+}
 impl Monitor {
-    fn read(dir: &Path, legacy: &mut LegacyCounters) -> Self {
+    fn read(dir: &Path, counters: &mut SubmissionCounters) -> Self {
         let dp = dir.join("status.txt");
         let rp = dir.join("rates.txt");
-        let relay = file(&dir.join("auto-status.txt"));
-        let drv = file(&dp);
-        let rates = file(&rp);
+        let relay = snapshot(&dir.join("auto-status.txt"));
+        let drv = snapshot(&dp);
+        let rates = snapshot(&rp);
         let enabled = dir.join("auto.enabled").exists();
         let driver = dir
             .join("framecurl_link/bin/win64/driver_framecurl_link.dll")
@@ -138,21 +190,35 @@ impl Monitor {
         } else {
             ""
         };
+        let direct = match get(&rates, "direct=").as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        };
+        let current_rates = if direct.is_some() {
+            fresh(&rp, 2) && get(&rates, "pid=") == get(&relay, "pid=")
+        } else {
+            fresh(&rp, 7)
+        };
         let link = running
             && enabled
             && paired
             && driver
             && relay.contains(" connected ")
-            && fresh(&rp, 8);
-        let (received, hands) = legacy.read(&drv, link && fresh(&dp, 2), Instant::now());
-        let hz = if hands != 0 && fresh(&rp, 7) {
-            get(&rates, "output_hz=")
-                .parse::<f32>()
+            && current_rates;
+        let (mut received, mut hands) = counters.read(&drv, link && fresh(&dp, 2), Instant::now());
+        let hz = relay_rate(&rates, link);
+        if link && direct.is_some() {
+            // A fresh zero-hand heartbeat takes priority over the older driver
+            // snapshot. Never infer successful submission from relay Hz alone.
+            let mask = get(&rates, "hands=")
+                .parse::<u8>()
                 .ok()
-                .filter(|v| v.is_finite() && *v > 0.)
-        } else {
-            None
-        };
+                .filter(|m| *m <= 3)
+                .unwrap_or(0);
+            received &= mask;
+            hands &= mask;
+        }
         Self {
             installed,
             paired,
@@ -163,6 +229,8 @@ impl Monitor {
             hands,
             received,
             hz,
+            direct,
+            missed: get(&rates, "missed=").parse().unwrap_or(0),
             issue: issue.into(),
             mode: get(&relay, "mode=").parse().unwrap_or_default(),
         }
@@ -223,6 +291,13 @@ impl Monitor {
                 AMBER,
             );
         }
+        if self.hz.is_some_and(|f| f > 0.) {
+            return (
+                "正在发送手骨",
+                "等待电脑驱动确认接收，请检查驱动状态。",
+                AMBER,
+            );
+        }
         if self.mode == 0 {
             return (
                 "等待手骨映射",
@@ -232,7 +307,11 @@ impl Monitor {
         }
         (
             "串流已连接",
-            "请收起两端 SteamVR 面板，唤醒左右手柄。",
+            if self.direct == Some(true) {
+                "暂无手骨帧，请唤醒手柄并检查头显调校应用。"
+            } else {
+                "旧版同步可能受仪表板影响，请使用一键安装更新两端。"
+            },
             AMBER,
         )
     }
@@ -515,7 +594,7 @@ struct Desk {
     scan: Option<Receiver<discovery::Hits>>,
     results: Option<discovery::Hits>,
     monitor: Monitor,
-    legacy: LegacyCounters,
+    counters: SubmissionCounters,
     pc_cache: pc_manage::Cache,
     pc_state: pc_manage::State,
     local_busy: bool,
@@ -752,9 +831,9 @@ impl Desk {
             }
         }
         if self.preview.is_none() && Instant::now() >= self.next {
-            self.next = Instant::now() + Duration::from_millis(800);
+            self.next = Instant::now() + Duration::from_millis(200);
             if let Ok(root) = pc_dir() {
-                let m = Monitor::read(&root, &mut self.legacy);
+                let m = Monitor::read(&root, &mut self.counters);
                 self.pc_state = self.pc_cache.read(&root, m.running);
                 if self.busy.is_none() && m.hands != self.monitor.hands && m.hands == 3 {
                     self.note("左右手已就绪，正在同步手骨。", GREEN)
@@ -1029,6 +1108,7 @@ impl Desk {
                             self.monitor.hz.unwrap_or(0.)
                         ),
                     ];
+                    lines.push(format!("Relay direct={:?} missed={} mode={}",self.monitor.direct,self.monitor.missed,self.monitor.mode));
                     lines.extend(self.log.iter().cloned());
                     ui.ctx().copy_text(lines.join("\r\n"));
                     self.note("日志已复制。", GREEN);
@@ -1078,9 +1158,9 @@ impl Desk {
                 "手指不动或读数为空",
                 [
                     "若提示等待参考姿态，请保持头显调校应用运行。点「查询版本」，再复制「执行日志」。",
-                    "确认两只手柄都已唤醒。打开 SteamVR 面板时，同步可能临时暂停。",
+                    "请唤醒两只手柄。仪表板打开后停止同步时，请一键更新两端。",
                     "若自动同步已暂停，回到首页恢复。更换网络后可重新配对。",
-                    "频率显示 — 表示暂时没有有效输出，100 Hz 是同步目标。",
+                    "— 表示暂无统计，0 Hz 表示暂无有效手骨帧。目标为 100 Hz。",
                 ].as_slice(),
             ),
             (
@@ -1111,6 +1191,8 @@ impl eframe::App for Desk {
         ctx.request_repaint_after(Duration::from_millis(
             if self.busy.is_some() || self.scan.is_some() {
                 140
+            } else if self.page == 0 {
+                210
             } else {
                 900
             },
@@ -1267,7 +1349,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0)
         .min(2);
-    let mut legacy = LegacyCounters::default();
+    let mut counters = SubmissionCounters::default();
     let (mut m, addr) = if preview.is_some() {
         (
             Monitor {
@@ -1280,6 +1362,8 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 hands: 3,
                 received: 3,
                 hz: Some(99.9),
+                direct: Some(true),
+                missed: 0,
                 mode: 13,
                 issue: String::new(),
             },
@@ -1290,7 +1374,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
             },
         )
     } else {
-        (Monitor::read(&pc_dir()?, &mut legacy), String::new())
+        (Monitor::read(&pc_dir()?, &mut counters), String::new())
     };
     if preview.is_some() && args.get(5).is_some_and(|x| x == "first") {
         m = Monitor {
@@ -1356,7 +1440,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                     None
                 },
                 monitor: m,
-                legacy,
+                counters,
                 pc_cache,
                 pc_state,
                 local_busy: false,
@@ -1417,7 +1501,7 @@ mod tests {
     #[test]
     fn legacy_requires_increasing_counters_and_active_hands() {
         let t = Instant::now();
-        let mut sample = LegacyCounters::default();
+        let mut sample = SubmissionCounters::default();
         let a = "pid=12 ready devices=[1, 2] active=[true, true] submitted=[30, 70]";
         let b = "pid=12 ready devices=[1, 2] active=[true, true] submitted=[35, 78]";
         assert_eq!(sample.read(a, true, t), (3, 0));
@@ -1436,6 +1520,58 @@ mod tests {
             (3, 0)
         );
         assert_eq!(sample.read(a, false, t + Duration::from_secs(6)), (0, 0));
+    }
+    #[test]
+    fn busy_snapshot_needs_advancing_counts_and_live_packet() {
+        let now = Instant::now();
+        let mut state = SubmissionCounters::default();
+        let a="pid=22 ready devices=[1, 2] active=[true, true] received=3 synced=3 hands=3 submitted=[836, 834]";
+        let b="pid=22 ready devices=[1, 2] active=[false, true] received=2 synced=2 hands=3 submitted=[869, 867]";
+        assert_eq!(state.read(a, true, now), (3, 3));
+        assert_eq!(
+            state.read(b, true, now + Duration::from_millis(350)),
+            (3, 3)
+        );
+        assert_eq!(
+            state.read(b, true, now + Duration::from_millis(560)),
+            (3, 3)
+        );
+        assert_eq!(
+            state.read(b, true, now + Duration::from_millis(800)),
+            (2, 2)
+        );
+        assert_eq!(
+            state.read(
+                &b.replace("hands=3", "hands=2").replace("869", "890"),
+                true,
+                now + Duration::from_millis(850)
+            ),
+            (2, 2)
+        );
+        assert_eq!(
+            state.read(b, false, now + Duration::from_millis(900)),
+            (0, 0)
+        );
+    }
+    #[test]
+    fn rate_is_independent_of_driver_submission() {
+        let line = "valid_hz=98.75 output_hz=99.00 hands=3";
+        assert_eq!(relay_rate(line, true), Some(98.75));
+        assert_eq!(relay_rate(line, false), None);
+        assert_eq!(relay_rate("hands=0 valid_hz=71.00", true), Some(0.));
+        assert_eq!(relay_rate("output_hz=99.1", true), Some(99.1));
+        assert_eq!(relay_rate("output_hz=NaN", true), None);
+        let m = Monitor {
+            installed: true,
+            driver: true,
+            paired: true,
+            running: true,
+            link: true,
+            enabled: true,
+            hz: Some(99.),
+            ..Default::default()
+        };
+        assert_eq!(m.prompt().0, "正在发送手骨");
     }
     #[test]
     fn submission_requires_fresh_driver_success() {

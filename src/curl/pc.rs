@@ -69,10 +69,11 @@ fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("FrameCurlLink")
 }
 fn report(s: &str) {
-    let _ = fs::write(
-        dir().join("status.txt"),
-        format!("pid={} {s}\n", std::process::id()),
-    );
+    let root = dir();
+    let tmp = root.join("status.tmp");
+    if fs::write(&tmp, format!("pid={} {s}\n", std::process::id())).is_ok() {
+        let _ = fs::rename(tmp, root.join("status.txt"));
+    }
 }
 static PREV: OnceLock<Update> = OnceLock::new();
 static API: AtomicUsize = AtomicUsize::new(0);
@@ -247,6 +248,7 @@ unsafe extern "C" fn frame(_: P) {
     let Ok(mut s) = STREAM.try_lock() else { return };
     let Some(s) = s.as_mut() else { return };
     let mut buf = [0u8; 1993];
+    let mut newest = None;
     for _ in 0..16 {
         let Ok((n, addr)) = s.socket.recv_from(&mut buf) else {
             break;
@@ -260,17 +262,21 @@ unsafe extern "C" fn frame(_: P) {
         {
             continue;
         }
+        s.packets += 1;
+        newest = Some(buf);
+    }
+    // A slow render frame may drain several packets. Only publish the newest
+    // one and validate bones before taking the short per-hand lock.
+    if let Some(buf) = newest {
         s.flags = buf[5];
         s.mode = buf[4];
-        s.packets += 1;
         for (i, p) in POSE.iter().enumerate() {
-            let Ok(mut lock) = p.try_lock() else { continue };
             let bones = buf
                 .as_ptr()
                 .add(8 + i * 992)
                 .cast::<Hand>()
                 .read_unaligned();
-            *lock = if s.mode != 0 && s.flags & (1 << i) != 0 && valid(&bones) {
+            let next = if s.mode != 0 && s.flags & (1 << i) != 0 && valid(&bones) {
                 Some(Source {
                     when: Instant::now(),
                     mode: s.mode,
@@ -279,9 +285,12 @@ unsafe extern "C" fn frame(_: P) {
             } else {
                 None
             };
+            if let Ok(mut lock) = p.try_lock() {
+                *lock = next;
+            }
         }
     }
-    if s.last.elapsed().as_millis() < 750 {
+    if s.last.elapsed().as_millis() < 350 {
         return;
     }
     s.last = Instant::now();

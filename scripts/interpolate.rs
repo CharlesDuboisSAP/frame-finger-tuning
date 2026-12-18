@@ -10,7 +10,7 @@ use std::{
 };
 pub type Packet = [u8; 1992];
 pub const PERIOD: Duration = Duration::from_millis(10);
-const DELAY: Duration = Duration::from_millis(12);
+const DELAY: Duration = Duration::from_millis(18);
 const STALE: Duration = Duration::from_millis(75);
 #[link(name = "winmm")]
 extern "system" {
@@ -72,24 +72,53 @@ fn blend(a: &Packet, b: &Packet, t: f32) -> Packet {
 #[derive(Default)]
 struct Queue {
     frames: VecDeque<(Instant, Packet)>,
+    arrival: Option<Instant>,
 }
 impl Queue {
     fn push(&mut self, when: Instant, p: Packet) {
-        if self
-            .frames
-            .back()
-            .is_some_and(|(at, x)| x[..6] != p[..6] || when.saturating_duration_since(*at) > STALE)
-        {
-            self.frames.clear()
+        // The headset clock wraps at 65535 ms. Map differences onto our
+        // monotonic timeline, so coalesced TCP reads don't collapse into a step.
+        // Old senders use zero in these bytes and keep arrival-time sampling.
+        let mut play = when;
+        if let (Some((previous, last)), Some(arrival)) = (self.frames.back(), self.arrival) {
+            let stamp = |v: &Packet| u16::from_le_bytes([v[6], v[7]]) as u32;
+            let (a, b) = (stamp(last), stamp(&p));
+            if last[..6] != p[..6]
+                || when.saturating_duration_since(arrival) > STALE
+                || (a == 0) != (b == 0)
+            {
+                self.frames.clear();
+            } else if a != 0 && p[5] != 0 {
+                let delta = (b + 65535 - a) % 65535;
+                if delta == 0 {
+                    return;
+                }
+                if delta > 75 {
+                    self.frames.clear();
+                } else {
+                    let proposed = *previous + Duration::from_millis(delta.into());
+                    // Fast correction towards earlier arrivals, slow drift
+                    // correction towards late ones. Never extrapolate movement.
+                    play = if proposed > when {
+                        when.max(*previous)
+                    } else {
+                        proposed
+                            + when
+                                .duration_since(proposed)
+                                .min(Duration::from_micros(100))
+                    };
+                }
+            }
         }
-        self.frames.push_back((when, p));
+        self.arrival = Some(when);
+        self.frames.push_back((play, p));
         if self.frames.len() > 12 {
             self.frames.pop_front();
         }
     }
     fn sample(&mut self, now: Instant) -> Option<(Packet, bool)> {
         let (last, b) = self.frames.back()?;
-        if now.saturating_duration_since(*last) > STALE {
+        if now.saturating_duration_since(self.arrival?) > STALE {
             return None;
         }
         let when = now.checked_sub(DELAY)?;
@@ -119,11 +148,32 @@ impl Queue {
     }
 }
 pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io::Result<()> {
+    // Keep filesystem writes off the 100 Hz output thread.
+    thread::scope(|scope| {
+        let (tx, updates) = std::sync::mpsc::sync_channel::<String>(1);
+        scope.spawn(move || {
+            let tmp = root.join("rates.tmp");
+            for line in updates {
+                if std::fs::write(&tmp, line).is_ok() {
+                    let _ = std::fs::rename(&tmp, root.join("rates.txt"));
+                }
+            }
+        });
+        run(rx, dst, tx)
+    })
+}
+fn run(
+    rx: Receiver<(Instant, Packet)>,
+    dst: UdpSocket,
+    updates: std::sync::mpsc::SyncSender<String>,
+) -> io::Result<()> {
     let mut q = Queue::default();
     let mut timer = Timer(false);
     let mut next = Instant::now();
     let mut mark = next;
-    let (mut reads, mut sent, mut mixed, mut skipped, mut valid) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut reads, mut mixed, mut skipped, mut valid) = (0u32, 0u32, 0u32, 0u32);
+    let mut intervals = VecDeque::with_capacity(4);
+    let mut direct = false;
     let mut last_flags = 0;
     loop {
         let now = Instant::now();
@@ -134,6 +184,7 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
         loop {
             match rx.try_recv() {
                 Ok((ts, packet)) => {
+                    direct = packet[6] != 0 || packet[7] != 0;
                     q.push(ts, packet);
                     reads += 1;
                 }
@@ -145,7 +196,15 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
             }
         }
         let now = Instant::now();
-        let output = if done { None } else { q.sample(now) };
+        let output = if done {
+            None
+        } else {
+            q.sample(if now.saturating_duration_since(next) >= PERIOD {
+                now
+            } else {
+                next.min(now)
+            })
+        };
         let flags = output.as_ref().map_or(0, |(p, _)| p[5]);
         if flags != 0 && !timer.0 {
             timer = Timer(unsafe { timeBeginPeriod(1) == 0 })
@@ -157,7 +216,6 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
             output.filter(|(p, _)| p[5] != 0 || reads > 0 && last_flags != 0)
         {
             dst.send(&packet)?;
-            sent += 1;
             mixed += lerped as u32;
             valid += (packet[5] != 0) as u32;
         } else if last_flags != 0 {
@@ -165,6 +223,8 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
             empty[..4].copy_from_slice(b"FC01");
             let _ = dst.send(&empty);
         }
+        let changed = last_flags != flags;
+        let was_empty = last_flags == 0;
         last_flags = flags;
         if done {
             break;
@@ -175,16 +235,33 @@ pub fn pump(rx: Receiver<(Instant, Packet)>, dst: UdpSocket, root: &Path) -> io:
             skipped += missed.min(u32::MAX as u128) as u32;
             next = now + PERIOD;
         }
-        if now.duration_since(mark) >= Duration::from_secs(3) {
-            let secs = now.duration_since(mark).as_secs_f32();
-            let status=format!("target_hz=100 input_hz={:.2} output_hz={:.2} valid_hz={:.2} interpolated={} missed={} hands={} buffer_ms=12\n",reads as f32/secs,sent as f32/secs,valid as f32/secs,mixed,skipped,flags);
-            let _ = std::fs::write(root.join("rates.txt"), status);
+        if changed && (flags == 0 || was_empty) {
+            intervals.clear();
             mark = now;
             reads = 0;
-            sent = 0;
             valid = 0;
-            skipped = 0;
             mixed = 0;
+            skipped = 0;
+        }
+        if now.duration_since(mark) >= Duration::from_millis(250) || (changed && flags == 0) {
+            let secs = now.duration_since(mark).as_secs_f32();
+            if intervals.len() == 4 {
+                intervals.pop_front();
+            }
+            intervals.push_back((secs, reads, valid, mixed, skipped));
+            let (period, input, count, blended, misses) = intervals
+                .iter()
+                .fold((0f32, 0u32, 0u32, 0u32, 0u32), |a, b| {
+                    (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4)
+                });
+            let rate = count as f32 / period.max(0.001);
+            let status=format!("target_hz=100 input_hz={:.2} output_hz={rate:.2} valid_hz={rate:.2} interpolated={blended} missed={misses} hands={flags} buffer_ms={} direct={} pid={}\n",input as f32/period.max(0.001),DELAY.as_millis(),direct as u8,std::process::id());
+            let _ = updates.try_send(status);
+            mark = now;
+            reads = 0;
+            valid = 0;
+            mixed = 0;
+            skipped = 0;
         }
     }
     Ok(())
@@ -201,6 +278,64 @@ mod tests {
             put(&mut p, k + 16, 1.);
         }
         p
+    }
+    #[test]
+    fn coalesced_frames_preserve_capture_spacing_across_wrap() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        for (at, stamp, value) in [(0, 65530u16, 0.), (20, 5, 0.5), (20, 15, 1.)] {
+            let mut p = hand(value);
+            p[6..8].copy_from_slice(&stamp.to_le_bytes());
+            q.push(start + Duration::from_millis(at), p);
+        }
+        let y = q
+            .sample(start + DELAY + Duration::from_millis(10))
+            .unwrap()
+            .0;
+        assert!((f(&y, 8) - 0.5).abs() < 0.01);
+        assert!(q.sample(start + Duration::from_millis(96)).is_none());
+    }
+    #[test]
+    fn step_and_single_hand_are_not_blended_with_old_data() {
+        let mut q = Queue::default();
+        let t = Instant::now();
+        q.push(t, hand(1.));
+        let mut new = hand(0.2);
+        new[5] = 1;
+        q.push(t + PERIOD, new);
+        assert_eq!(q.sample(t + PERIOD).unwrap(), (new, false));
+    }
+    #[test]
+    fn jittered_linear_motion() {
+        let t = Instant::now();
+        let mut q = Queue::default();
+        let mut next = 0;
+        let mut worst = 0f32;
+        let mut repeated = 0;
+        let mut last = -1.;
+        for ms in (0..1000).step_by(10) {
+            while next + [0, 14, 3, 6, 0, 11, 1][next as usize / 10 % 7] <= ms {
+                let at = next + [0, 14, 3, 6, 0, 11, 1][next as usize / 10 % 7];
+                let mut frame = hand(next as f32 / 1000.);
+                frame[6..8].copy_from_slice(&((next + 1) as u16).to_le_bytes());
+                q.push(t + Duration::from_millis(at), frame);
+                next += 10;
+            }
+            let sample = q.sample(t + Duration::from_millis(ms)).unwrap().0;
+            let actual = f(&sample, 8);
+            if ms >= 40 {
+                assert!(actual >= last);
+                if actual == last {
+                    repeated += 1;
+                }
+                worst = worst.max((actual - (ms as f32 - 18.) / 1000.).abs());
+            }
+            last = actual;
+        }
+        assert!(
+            worst < 0.009 && repeated == 0,
+            "worst={worst}, repeated={repeated}"
+        );
     }
     #[test]
     fn opposite_signs() {
@@ -228,7 +363,7 @@ mod tests {
         let t = |ms| s + Duration::from_millis(ms);
         q.push(s, hand(0.));
         q.push(t(20), hand(1.));
-        let (v, m) = q.sample(t(22)).unwrap();
+        let (v, m) = q.sample(t(28)).unwrap();
         assert!(m);
         assert!((f(&v, 8) - 0.5).abs() < 0.00001);
         assert!(q.sample(t(97)).is_none());

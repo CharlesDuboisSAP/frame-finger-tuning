@@ -2,17 +2,19 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v0.5.8 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Download v0.6.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.6.0/FrameFingerTuning-0.6.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## v0.5.9-test.3
+## What changed in 0.6.0
 
-[Download the Windows x64 test installer](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.3/FrameFingerTuning-0.5.9-test.3.exe) · [SHA-256](https://github.com/WhitefoxQAQ/frame-finger-tuning/blob/v0.5.9-test.3/SHA256SUMS.txt)
+Use **Install / update** to update both the headset and PC, including the relay. Restart PC SteamVR if it was running. Your calibration is retained.
 
-[Issue #2](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/2) · If both hands report `InvalidHandle` while waiting for reference poses, this build tries the headset’s local SteamVR pose file. Run the new EXE and update the headset even if the app already shows 0.5.9.
+The [headset driver](src/curl/relay.rs) now sends fresh hand poses to the paired relay even when SteamVR Dashboard has focus. The PC uses capture timing to reduce jitter. The send rate updates about four times per second. 0 Hz means no valid frames, and a dash means statistics are unavailable.
+
+If OpenVR returns InvalidHandle, the installer tries the headset’s local SteamVR pose file.
 
 Toggle **Native fingers** in Quick calibration or Fine tuning to estimate index, middle, ring and pinky curl from incoming SteamVR joint rotations. The thumb keeps its own settings. Blue always shows raw capacitance. Green shows output. The smoothing slider also stabilizes thumb curl and spatial movement. Calibration, separation and smoothing still apply. Switch off to restore the previous groups. Both sources share calibration, so leave it unchanged for comparisons.
 
@@ -24,9 +26,9 @@ The installer reuses valid hand poses. If OpenVR cannot supply all four poses, i
 
 If the wait persists, select **Check version** on the PC, then copy the **Activity log**. The latest retry shows the OpenVR interface, affected hand and pose, error code and elapsed time.
 
-## 0.5.8 · Finger smoothing
+## Finger smoothing
 
-Update the headset with the 0.5.8 installer. Tap or drag **Smoothing** at the bottom of Quick calibration or Fine tuning. The setting applies to both hands and saves on release.
+Tap or drag **Smoothing** at the bottom of Quick calibration or Fine tuning. The setting applies to both hands and saves on release.
 
 - **0%** bypasses smoothing. Calibration and finger separation still apply. Blue bars show raw readings.
 - **40%** is the default. The filter reduces jitter at rest and responds faster during movement.
@@ -63,7 +65,7 @@ Test a slow half-curl, then lift the thumb and move it between the rest, stick a
 
 - **Headset input.** The C++ [finger bank](src/correction/frame-finger-bank.hpp) checks live controller identity and captures calibration ranges. During explicit zero calibration, fresh skeletal frames from the same hand can confirm stationary readings even if the scalar value has stopped changing.
 - **Pose generation.** [Rust channels](src/curl/channels.rs) normalize each reading once with `clamp((raw − low) / (high − low), 0, 1)`. [Separation](src/curl/separation.rs) reduces leakage into the weaker channel. [Thumb tracking](src/curl/thumb.rs) estimates lateral position from three weighted regions and rotates the thumb root about its local Y axis. [Pose blending](src/curl/poses.rs) uses open and closed OpenVR references.
-- **PCVR transport.** The [headset relay](scripts/auto-host.py) accepts a paired PC during a matching Steam Link session. TLS protects the stream. The [receiver](scripts/interpolate.rs) interpolates valid skeletons at a target of 100 Hz with a 12 ms buffer and stops using stale input after 75 ms. This rate is independent of sensor and game frame rates.
+- **PCVR transport.** The [headset relay](scripts/auto-host.py) accepts a paired PC during a matching Steam Link session. TLS protects the stream. The [receiver](scripts/interpolate.rs) interpolates valid skeletons at a target of 100 Hz with an 18 ms buffer and stops using stale input after 75 ms. This rate is independent of sensor and game frame rates.
 - **Registration.** With SteamVR running, [the installer](scripts/autostart.rs) uses OpenVR Applications. While closed, [offline registration](scripts/pc_config.rs) updates the app manifest list and its auto-launch entry. The driver is registered through SteamVR's `vrpathreg`.
 
 ## Compatibility and recovery

@@ -2,17 +2,19 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v0.5.8](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v0.6.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.6.0/FrameFingerTuning-0.6.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## v0.5.9-test.3
+## 0.6.0 更新
 
-[下载 Windows x64 单文件测试版](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.3/FrameFingerTuning-0.5.9-test.3.exe) · [SHA-256](https://github.com/WhitefoxQAQ/frame-finger-tuning/blob/v0.5.9-test.3/SHA256SUMS.txt)
+请用 **一键安装** 同时更新头显、电脑驱动和同步程序。若电脑 SteamVR 正在运行，更新后请重启。原有校准会保留。
 
-[Issue #2](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/2) · 如果双手参考姿态都返回 `InvalidHandle`，这个版本会尝试从头显自带的 SteamVR 文件恢复姿态。即使面板已显示 0.5.9，也请用新版 EXE 更新头显驱动。
+打开 SteamVR 仪表板时，[头显驱动](src/curl/relay.rs) 会继续向已配对的同步程序提供实时手骨。电脑按采样时间插值，减少串流抖动。发送频率约每 250 毫秒刷新一次，0 Hz 表示当前没有有效手骨帧，横线表示暂无统计。
+
+OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamVR 文件恢复参考姿态。
 
 在「快速校准」或「精细调节」打开 **四指原生输入**，食指、中指、无名指和小指的弯曲量由 SteamVR 原生关节旋转估算。蓝条始终显示原始电容，绿条显示输出。校准、分指和手指平滑仍然生效。拇指保持三路电容输入，弯曲和空间移动都使用同一套防抖。关闭后恢复之前的四指模式。两种输入共用校准，对比时请先保持校准不变。
 
@@ -24,9 +26,9 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 若一直显示等待，请在电脑点 **查询版本**，再复制 **执行日志**。最近一次重试会显示 OpenVR 接口、出错的手和姿态、错误码与耗时。
 
-## 0.5.8 · 手指平滑
+## 手指平滑
 
-打开头显里的 **快速校准** 或 **精细调节**，在底部点击或拖动「手指平滑」。松开即保存，双手共用。使用此功能请通过 0.5.8 安装程序更新头显。
+打开头显里的 **快速校准** 或 **精细调节**，在底部点击或拖动「手指平滑」。松开即保存，双手共用。
 
 - **0%** 直接使用校准、分指修正后的输入，关闭手指平滑。要看未经校准的传感器读数，请看蓝条。
 - **40%** 为默认值。手指静止时抑制抖动，快速动作时加快跟随。
@@ -63,7 +65,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 - **采样与归零**　头显端的 [C++ 校准模块](src/correction/frame-finger-bank.hpp) 验证手柄身份并管理每指校准范围。归零期间即使电容值不再变化，也可通过同手持续更新的骨骼帧确认静止读数。
 - **手骨生成**　[Rust 输入通道](src/curl/channels.rs) 将原始值减去零点，再除以有效行程并限制在 0–1。[分指算法](src/curl/separation.rs) 按方向扣除较弱通道中的串扰。[拇指算法](src/curl/thumb.rs) 融合三路信号，绕拇指根部局部 Y 轴进行侧展，再通过 [参考姿态插值](src/curl/poses.rs) 生成手骨。
-- **串流**　[头显同步服务](scripts/auto-host.py) 在匹配的 Steam Link 会话中向配对电脑提供 TLS 手骨流。[接收器](scripts/interpolate.rs) 用 12 ms 缓冲进行 100 Hz 目标插值，超过 75 ms 未收到新数据时停止沿用旧帧。输出频率与硬件采样率、游戏帧率不同。
+- **串流**　[头显同步服务](scripts/auto-host.py) 在匹配的 Steam Link 会话中向配对电脑提供 TLS 手骨流。[接收器](scripts/interpolate.rs) 用 18 ms 缓冲进行 100 Hz 目标插值，超过 75 ms 未收到新数据时停止沿用旧帧。输出频率与硬件采样率、游戏帧率不同。
 - **注册**　运行时通过 [OpenVR Applications](scripts/autostart.rs) 注册同步程序。关闭时通过 [配置模块](scripts/pc_config.rs) 更新清单列表及本应用自启项。驱动由 SteamVR 的 `vrpathreg` 注册。
 
 ## 兼容性与恢复

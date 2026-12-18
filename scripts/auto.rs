@@ -19,7 +19,10 @@ fn status(root: &Path, msg: &str) {
     let file = root.join("auto-status.txt");
     let line = format!("pid={} {msg}\n", std::process::id());
     if fs::read_to_string(&file).unwrap_or_default() != line {
-        let _ = fs::write(file, line);
+        let tmp = root.join("auto-status.tmp");
+        if fs::write(&tmp, line).is_ok() {
+            let _ = fs::rename(tmp, file);
+        }
     }
 }
 fn active(root: &Path) -> Option<u16> {
@@ -69,7 +72,7 @@ fn link(
     let dst = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     dst.connect((Ipv4Addr::LOCALHOST, port))?;
     thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
         let sender = scope.spawn(move || interpolate::pump(rx, dst, root));
         let mut last = Instant::now();
         let mut state = 255;
@@ -99,6 +102,7 @@ fn link(
                 state = now;
             }
         }
+        status(root, "waiting-for-steam-link");
         drop(tx);
         sender.join().map_err(|_| bad())?
     })

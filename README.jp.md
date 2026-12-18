@@ -2,17 +2,19 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v0.5.8 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.5.8/FrameFingerTuning-0.5.8.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Windows x64 版 v0.6.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.6.0/FrameFingerTuning-0.6.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Steam Frame 純正コントローラーの静電容量センサーを使い、両手の指を滑らかに曲げ伸ばしできるようにします。ヘッドセット内で 10 本の指を調整できます。単体で遊ぶ場合も、Steam Link 経由で手の骨格入力に対応した PCVR ゲームを遊ぶ場合も使用できます。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
 
-## v0.5.9-test.3
+## 0.6.0 の変更点
 
-[Windows x64 テスト版をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.3/FrameFingerTuning-0.5.9-test.3.exe) · [SHA-256](https://github.com/WhitefoxQAQ/frame-finger-tuning/blob/v0.5.9-test.3/SHA256SUMS.txt)
+**まとめて導入・更新** でヘッドセット、PC ドライバー、同期アプリを更新します。PC の SteamVR が起動中だった場合は再起動してください。調整値は保持されます。
 
-[Issue #2](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/2) · 両手の基準姿勢の取得時に `InvalidHandle` が返された場合、ヘッドセット内の SteamVR ファイルから姿勢を読み込みます。表示がすでに 0.5.9 でも、新しい EXE でヘッドセットのドライバーを更新してください。
+SteamVR のダッシュボードを開いても、[ヘッドセットのドライバー](src/curl/relay.rs) から手のデータを転送します。PC は取得時刻に合わせて補間し、揺れを軽減します。送信レートは約 250 ミリ秒ごとに更新されます。0 Hz は有効な入力なし、横線は統計待ちを示します。
+
+OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR ファイルから基準姿勢の読み込みを試みます。
 
 「簡単キャリブレーション」または「詳細設定」で **4 指の標準入力** をオンにすると、親指を除く 4 指の曲げ量を SteamVR の関節回転から推定します。青いバーは常に静電容量の生値、緑は出力です。親指の曲げと位置にもぶれ補正が適用されます。調整、連動補正、平滑化と親指の設定を維持します。オフにすると以前の入力に戻ります。調整値は共通なので、比較中は変更しないでください。
 
@@ -24,9 +26,9 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 待機状態が続くときは PC で **版を確認** を押し、**実行ログ** をコピーしてください。直近の試行について、OpenVR インターフェース、対象の手と姿勢、エラーコード、所要時間を確認できます。
 
-## 0.5.8 · 指の平滑化
+## 指の平滑化
 
-0.5.8 のインストーラーでヘッドセットを更新してください。「簡単キャリブレーション」または「詳細設定」の下にある **指の平滑化** をタップまたはドラッグします。両手に適用され、離すと保存されます。
+「簡単キャリブレーション」または「詳細設定」の下にある **指の平滑化** をタップまたはドラッグします。両手に適用され、離すと保存されます。
 
 - **0%** は平滑化を無効にし、調整と指の連動補正を維持します。青いバーは生の入力です。
 - **40%** が初期値です。静止時の揺れを抑え、速い動きにはすばやく追従します。
@@ -63,7 +65,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 - **入力とゼロ点**　[C++ の入力処理](src/correction/frame-finger-bank.hpp) がコントローラーを識別し、各指の範囲を管理します。ゼロ点の測定中は、静電容量が変化しなくても同じ手から新しい骨格フレームが届いていれば安定した値を採用できます。
 - **骨格の生成**　[Rust の入力処理](src/curl/channels.rs) は生の値からゼロ点を引き、有効範囲で割って 0〜1 に制限します。[連動補正](src/curl/separation.rs) は弱い側の信号から隣の指の影響を差し引きます。[親指の位置推定](src/curl/thumb.rs) は 3 領域の信号から付け根のローカル Y 軸まわりの回転を求め、[基準姿勢の補間](src/curl/poses.rs) と組み合わせます。
-- **PCVR 同期**　[ヘッドセットのサービス](scripts/auto-host.py) は Steam Link の接続先と一致するペアリング済み PC に TLS で送信します。[受信側](scripts/interpolate.rs) は 12 ms のバッファを使い、100 Hz を目標に補間します。75 ms 以上更新がなければ古い値の使用を停止します。ゲームの描画速度やセンサーの測定頻度とは異なります。
+- **PCVR 同期**　[ヘッドセットのサービス](scripts/auto-host.py) は Steam Link の接続先と一致するペアリング済み PC に TLS で送信します。[受信側](scripts/interpolate.rs) は 18 ms のバッファを使い、100 Hz を目標に補間します。75 ms 以上更新がなければ古い値の使用を停止します。ゲームの描画速度やセンサーの測定頻度とは異なります。
 - **登録**　SteamVR の起動中は [OpenVR Applications](scripts/autostart.rs)、停止中は [設定ファイルの更新](scripts/pc_config.rs) によって自動起動を登録します。ドライバー登録には SteamVR の `vrpathreg` を使用します。
 
 ## 互換性と復元

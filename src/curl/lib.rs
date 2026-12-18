@@ -4,6 +4,8 @@ mod controller;
 mod filter;
 mod native;
 mod poses;
+#[cfg(target_os = "linux")]
+mod relay;
 mod separation;
 mod smoothing;
 mod thumb;
@@ -330,6 +332,8 @@ pub unsafe extern "C" fn framecurl_frame() {
     if p.is_null() {
         return;
     }
+    #[cfg(target_os = "linux")]
+    relay::refresh();
     let ids = controller::ids(p);
     for (side, old) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
         .into_iter()
@@ -395,7 +399,7 @@ pub unsafe extern "C" fn framecurl_frame() {
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
     let native4 = mode & native::NATIVE != 0;
-    report(&format!("mode={mode} native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    report(&format!("mode={mode} relay=direct native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -507,6 +511,8 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     drop(slot);
     let rc = orig(this, h, range, output.as_ptr(), n);
     if rc == 0 {
+        #[cfg(target_os = "linux")]
+        relay::publish(side, native::effective(mode) as u8, &output);
         for (dest, v) in METER_VALUES[side].iter().zip(target) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }
