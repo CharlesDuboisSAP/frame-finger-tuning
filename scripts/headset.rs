@@ -62,6 +62,10 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "ref-spawn" => "Start reference worker",
         "ref-wait-ack" => "Cache written, waiting for driver",
         "ref-age" => "Last background attempt",
+        "ref-asset" => "SteamVR hand_right_poses.glb fallback",
+        "smoothing" => "Smoothing + stabilization",
+        "input-native" => "Four-finger input: Valve skeleton",
+        "input-caps" => "Four-finger input: capacitive",
         "ref-init" => "VR_InitInternal",
         "ref-api012" => "IVRInput_012",
         "ref-api011" => "IVRInput_011",
@@ -179,6 +183,11 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         )
     {
         return None;
+    }
+    if key == "smoothing" {
+        return (0..=100)
+            .contains(&code)
+            .then(|| format!("Frame · {task} [{code}%]"));
     }
     if key == "ref-age" {
         return Some(format!("Frame · {task}  [{code} s ago]"));

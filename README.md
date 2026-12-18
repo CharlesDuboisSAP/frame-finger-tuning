@@ -8,9 +8,17 @@ Frame Finger Tuning turns capacitive input from the standard Steam Frame control
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
-## v0.5.9-test.1
+## v0.5.9-test.3
 
-Setup now works with sleeping controllers and an open dashboard. [Download the Windows test installer](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.1/FrameFingerTuning-0.5.9.exe). The stable download above is still 0.5.8.
+[Download the Windows x64 test installer](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.3/FrameFingerTuning-0.5.9-test.3.exe) · [SHA-256](https://github.com/WhitefoxQAQ/frame-finger-tuning/blob/v0.5.9-test.3/SHA256SUMS.txt)
+
+[Issue #2](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/2) · If both hands report `InvalidHandle` while waiting for reference poses, this build tries the headset’s local SteamVR pose file. Run the new EXE and update the headset even if the app already shows 0.5.9.
+
+Toggle **Native fingers** in Quick calibration or Fine tuning to estimate index, middle, ring and pinky curl from incoming SteamVR joint rotations. The thumb keeps its own settings. Blue always shows raw capacitance. Green shows output. The smoothing slider also stabilizes thumb curl and spatial movement. Calibration, separation and smoothing still apply. Switch off to restore the previous groups. Both sources share calibration, so leave it unchanged for comparisons.
+
+The **Smoothing** slider controls filtering and rebound suppression for every mapped finger on both hands. Start at 40%. Move right to reduce rebound on release, or left for faster regrips. At 0% both filters are bypassed. Raw meters and calibration samples remain unfiltered.
+
+Setup works with sleeping controllers and an open dashboard.
 
 The installer reuses valid hand poses. If OpenVR cannot supply all four poses, installation and pairing continue. Leave the headset app running. It retries in the background and switches from native hands to the configured mapping once the driver loads the poses. No reinstall is needed.
 
@@ -44,7 +52,7 @@ The headset filters each mapped finger and thumb position before generating the 
 | --- | --- |
 | Open hand | Release the triggers and lift both thumbs. Prepare for 3 seconds, then hold still for 1.5 seconds. Retry measures only missed fingers on the same page. |
 | Grip | Rest your thumbs on the usual controls, index fingers on triggers and middle fingers on grips. Keep ring fingers slightly higher and pinkies lower. Prepare for 2 seconds and hold a comfortable grip for 1.5 seconds. |
-| Ring and pinky | If the resting finger still curls, measure ring alone with pinky clear, then pinky alone with ring clear. Each hand must pass both steps. Measured correction replaces the simple 25% deadzone. |
+| Ring and pinky | The initial deadzone is 25%. Changing it to 10% in Fine tuning gives exactly 10%. Reapply the 25% preset anytime. If the fingers still move together, measure each one separately. |
 | Fine tuning | Blue shows raw input. Gray marks the base deadzone, yellow the effective threshold and red full touch. Green shows output. Tap blue to edit the base, or use Max to recalibrate one finger. |
 
 ![Headset fine tuning with simulated readings](docs/headset-en.png)

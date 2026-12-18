@@ -136,6 +136,7 @@ pub struct Levels {
     pub policy: i32,
     pub thresholds: [i32; 2],
     pub raw: [Option<f32>; 5],
+    pub input: [Option<f32>; 5],
     pub mapped: [Option<f32>; 5],
     pub target: [Option<f32>; 5],
     pub source: usize,
@@ -144,7 +145,11 @@ pub struct Levels {
     pub signal: [f32; 3],
 }
 pub fn levels(id: usize, mode: u32) -> Levels {
+    from_input(id, mode, None)
+}
+pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Levels {
     let a = read(id);
+    let mode = native::effective(mode);
     let source = (4..=10)
         .filter(|&i| a[i].is_some())
         .max_by(|&x, &y| a[x].partial_cmp(&a[y]).unwrap_or(std::cmp::Ordering::Equal))
@@ -156,11 +161,15 @@ pub fn levels(id: usize, mode: u32) -> Levels {
         a[2],
         a[3],
     ];
+    let mut input = raw;
+    if let Some(values) = native {
+        input[1..].copy_from_slice(&values);
+    }
     let enabled = COMPENSATE.load(Acquire);
     let ranges = WINDOWS[id]
         .each_ref()
         .map(|v| if enabled { v.load(Acquire) } else { 0 });
-    let mut mapped = std::array::from_fn(|j| raw[j].map(|x| calibrated(ranges[j], x)));
+    let mut mapped = std::array::from_fn(|j| input[j].map(|x| calibrated(ranges[j], x)));
     let before = [mapped[3], mapped[4]];
     let windows = std::array::from_fn(|j| {
         let v = ranges[3 + j / 2];
@@ -200,6 +209,7 @@ pub fn levels(id: usize, mode: u32) -> Levels {
         policy,
         thresholds,
         raw,
+        input,
         mapped,
         target,
         source,
@@ -251,6 +261,20 @@ mod tests {
         framecurl_window(32, 2, 0.24, 0.74);
         framecurl_compensation(true);
         let x = levels(32, 13);
+        let alt = from_input(
+            32,
+            14 | native::NATIVE,
+            Some([Some(0.82), Some(0.4), Some(0.2), None]),
+        );
+        assert_eq!(alt.raw, x.raw);
+        assert_eq!(alt.input[1], Some(0.82));
+        assert!((alt.target[1].unwrap() - 0.8).abs() < 1e-5);
+        assert_eq!(alt.target[4], None);
+        assert_eq!(alt.target[0], x.target[0]);
+        assert_eq!(alt.zones, x.zones);
+        assert_eq!(alt.signal, x.signal);
+        assert_eq!(alt.contact, x.contact);
+        assert_eq!(alt.source, x.source);
         assert_eq!(x.source, 5);
         assert!((x.signal[1] - x.contact).abs() < 1e-6);
         assert_eq!(x.raw[0], Some(0.73));
@@ -301,7 +325,26 @@ mod tests {
         framecurl_compensation(true);
         let v = levels(32, 13);
         assert!((v.before[1].unwrap() - 0.25).abs() < 1e-6);
-        assert!(v.target[4].unwrap() < 1e-6);
+        assert_eq!(v.target[4], v.before[1]);
+        for (lo, hi) in [(0., 1.), (0.25, 1.), (0.20, 0.80), (0.26, 0.94)] {
+            for finger in 3..=4 {
+                framecurl_window(id, finger, lo, hi);
+                for n in 0..=100 {
+                    let raw = n as f32 / 100.;
+                    framecurl_sample(h + finger as u64 + 3, raw);
+                    let level = levels(32, 13);
+                    assert_eq!(level.raw[finger as usize], Some(raw));
+                    assert!(
+                        (level.target[finger as usize].unwrap()
+                            - ((raw - lo) / (hi - lo)).clamp(0., 1.))
+                        .abs()
+                            < 1e-6
+                    );
+                    assert_eq!(level.thresholds, [-1, -1]);
+                }
+            }
+        }
+        framecurl_sample(h + 7, 0.3);
         assert_eq!(v.policy, 1);
         assert_eq!(v.target[3..], v.mapped[3..]);
         assert_eq!(levels(32, 9).policy, 0);

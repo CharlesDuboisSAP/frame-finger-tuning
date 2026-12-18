@@ -8,9 +8,17 @@
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
-## v0.5.9-test.1
+## v0.5.9-test.3
 
-安装时手柄可以休眠，仪表板也可以保持打开。[下载 Windows 单文件测试版](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.1/FrameFingerTuning-0.5.9.exe)。页面顶部的稳定版仍为 0.5.8。
+[下载 Windows x64 单文件测试版](https://github.com/WhitefoxQAQ/frame-finger-tuning/raw/refs/tags/v0.5.9-test.3/FrameFingerTuning-0.5.9-test.3.exe) · [SHA-256](https://github.com/WhitefoxQAQ/frame-finger-tuning/blob/v0.5.9-test.3/SHA256SUMS.txt)
+
+[Issue #2](https://github.com/WhitefoxQAQ/frame-finger-tuning/issues/2) · 如果双手参考姿态都返回 `InvalidHandle`，这个版本会尝试从头显自带的 SteamVR 文件恢复姿态。即使面板已显示 0.5.9，也请用新版 EXE 更新头显驱动。
+
+在「快速校准」或「精细调节」打开 **四指原生输入**，食指、中指、无名指和小指的弯曲量由 SteamVR 原生关节旋转估算。蓝条始终显示原始电容，绿条显示输出。校准、分指和手指平滑仍然生效。拇指保持三路电容输入，弯曲和空间移动都使用同一套防抖。关闭后恢复之前的四指模式。两种输入共用校准，对比时请先保持校准不变。
+
+底部的 **手指平滑** 同时控制双手所有映射手指的平滑与防抖。0% 直出，建议从 40% 开始。快速松开后若仍有回弹，可向右调高。如果回握跟手性不足，向左调低。蓝条与校准样本保持原始输入。
+
+安装时手柄可以休眠，仪表板也可以保持打开。
 
 安装程序优先复用有效的手骨参考姿态。如果 OpenVR 暂时无法提供左右手的张开和握拳姿态，安装和配对会继续。保持头显调校应用运行即可后台重试。等待期间使用原生手骨，驱动读到完整姿态后自动按原有设置映射，无需重装。
 
@@ -44,7 +52,7 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 | --- | --- |
 | 张手归零 | 松开扳机，抬起拇指，放松张手。准备 3 秒，保持 1.5 秒。在同一快速校准页重试时，只补测未通过的手指。 |
 | 握紧校准 | 拇指贴常用位置，食指贴扳机，中指贴握把。无名指稍靠上，小指稍靠下。准备 2 秒，自然握住 1.5 秒。 |
-| 分指校准 | 如果两指仍然跟动，先单独弯无名指，小指完全离开，再交换。每只手两步都通过后，实测修正取代简易模式的 25% 死区。 |
+| 分指校准 | 无名指和小指的初始死区为 25%。在精细调节中改为 10%，就按 10% 生效。可随时重新应用 25% 预设。如果两指仍然跟动，分别单弯两指进行实测修正。 |
 | 精细调节 | 蓝条是原始值，灰线是基础死区，黄线是当前生效死区，红线是满触，绿条是输出。点蓝条调整基础死区，点「满触」可单独重测一指。 |
 
 ![头显精细调节，读数为演示](docs/headset-zh.png)

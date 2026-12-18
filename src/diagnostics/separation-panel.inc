@@ -10,15 +10,15 @@ if(!onlyMeters){
         guide::box(cr,x,252,564,247,18,.092,.137,.185);
         guide::fit(cr,x+25,301,510,29,i?tr(cj("02   只弯小指","02   小指だけ曲げる"),"02   Pinky only"):tr(cj("01   只弯无名指","01   薬指だけ曲げる"),"01   Ring only"));
         guide::fit(cr,x+25,348,511,23,i?tr(cj("小指靠下贴住握把，无名指离开。","小指を下側に当て、薬指は離します。"),"Touch lower with pinky. Keep ring clear."):tr(cj("无名指靠上贴住握把，小指离开。","薬指を上側に当て、小指は離します。"),"Touch higher with ring. Keep pinky clear."),.81,.89,.95);
-        guide::fit(cr,x+25,382,514,19,i?tr(cj("两步均通过后，自动替换该手的简易死区。","両方成功すると、その手の簡易補正を置き換えます。"),"Both steps must pass to use measured correction."):tr(cj("2 秒准备，保持 1.5 秒。另一只手可放松。","準備 2 秒、保持 1.5 秒。反対の手は楽にします。"),"Prepare for 2 s. Hold for 1.5 s. Rest the other hand."),.64,.78,.87);
+        guide::fit(cr,x+25,382,514,19,i?tr(cj("两步均通过后，按该手的实测串扰修正。","両方成功すると、その手の連動を補正します。"),"Both steps must pass to use measured correction."):tr(cj("2 秒准备，保持 1.5 秒。另一只手可放松。","準備 2 秒、保持 1.5 秒。反対の手は楽にします。"),"Prepare for 2 s. Hold for 1.5 s. Rest the other hand."),.64,.78,.87);
         bool second=pairDraft[0].steps||pairDraft[1].steps;
         guide::action(cr,buttons,703+i,x+25,411,514,63,i?tr(cj("采集小指","小指を測定"),"Measure pinky"):tr(cj("采集无名指","薬指を測定"),"Measure ring"),second==bool(i)?1:0);
     }
     if(notifying)guide::banner(cr,localized(message),guide::problem(localized(message)),877);
-    else if(!(curlMode&4))guide::banner(cr,tr(cj("当前使用原生手骨。点右上角开启五指纯电容。","標準の手を使用中です。右上で全指の静電容量検出をオンにしてください。"),"Native fingers. Enable capacitive tracking at the top right."),true,877);
+    else if(!(effectiveMode()&4))guide::banner(cr,tr(cj("当前使用原生手骨。点右上角开启五指纯电容。","標準の手を使用中です。右上で全指の静電容量検出をオンにしてください。"),"Native fingers. Enable capacitive tracking at the top right."),true,877);
     else if(!profile.requested||!betaStatus.on)guide::banner(cr,tr(cj("请返回快速校准，开启补偿并唤醒手柄。","簡単設定で補正をオンにし、コントローラーを起動してください。"),"Enable correction in Quick setup and wake controllers."),true,877);
-    else guide::banner(cr,tr(cj("蓝条是分指前的数值，绿条是输出。单弯时观察另一指的绿条是否接近零。","青は連動補正前、緑は出力です。離した指の緑のバーがゼロに近いか確認してください。"),"Blue is before correction. Green is output. Check the resting finger stays near zero."),false,877);
-    guide::action(cr,buttons,705,26,968,370,63,tr(cj("简易 · 25% 死区","簡易 · デッドゾーン 25%"),"Simple · 25% deadzone"),pairCfg[0].mode==1&&pairCfg[1].mode==1?2:0);
+    else guide::banner(cr,tr(cj("蓝条是原始电容，绿条是输出。单弯时观察另一指的绿条是否接近零。","青は静電容量の生値、緑は出力です。離した指の緑のバーがゼロに近いか確認してください。"),"Blue is raw capacitance. Green is output. Check the resting finger stays near zero."),false,877);
+    guide::action(cr,buttons,705,26,968,370,63,tr(cj("应用 25% 死区预设","不感帯を 25% に設定"),"Apply 25% deadzone"),pairCfg[0].mode==1&&pairCfg[1].mode==1&&separation::isPreset(profile,0)&&separation::isPreset(profile,1)?2:0);
     guide::action(cr,buttons,706,415,968,370,63,tr(cj("使用已测结果","測定結果を使用"),"Use measurements"),pairCfg[0].mode==2||pairCfg[1].mode==2?2:0);
     guide::action(cr,buttons,707,804,968,370,63,tr(cj("关闭分指修正","連動補正をオフ"),"Turn separation off"),!pairCfg[0].mode&&!pairCfg[1].mode?2:0);
     guide::fit(cr,28,1082,1135,20,tr(cj("切换模式会保留测量结果。重新归零或调整满触后，如提示重测，请再做两步。","モードを変えても結果は残ります。再測定の表示が出たら 2 手順をやり直してください。"),"Saved measurements are kept. Repeat both steps if the calibration range changes."),.65,.78,.87,true);
@@ -28,11 +28,11 @@ for(int side=0;side<2;++side){
     auto pct=[](int n){return n<0?std::string("—"):std::to_string((n+5)/10)+"%";};
     guide::box(cr,x,527,564,330,17,.092,.137,.185);
     guide::fit(cr,x+25,573,165,27,side?tr(cj("右手","右手"),"Right hand"):tr(cj("左手","左手"),"Left hand"));
-    auto state=mode<0?tr(cj("等待输入","入力待ち"),"Waiting"):mode==3?tr(cj("简易 25% · 请重测","簡易 25% · 要再測定"),"Simple 25% · Retest"):mode==2?tr(cj("实测修正中","測定値で補正中"),"Measured"):mode==1?tr(cj("简易 25%","簡易 25%"),"Simple 25%"):tr(cj("未应用分指修正","連動補正なし"),"Correction inactive");
+    auto state=mode<0?tr(cj("等待输入","入力待ち"),"Waiting"):mode==3?tr(cj("基础校准 · 请重测","基本調整 · 要再測定"),"Basic · Retest"):mode==2?tr(cj("实测修正中","測定値で補正中"),"Measured"):mode==1?tr(cj("使用精调死区","設定した不感帯"),"Fine tuning deadzones"):tr(cj("未应用分指修正","連動補正なし"),"Correction inactive");
     guide::fit(cr,x+240,570,300,22,state,.47,.89,.78);
     for(int j=0;j<2;++j){const int y=608+j*80;
         guide::fit(cr,x+25,y+25,94,22,j?tr(cj("小指","小指"),"Pinky"):tr(cj("无名指","薬指"),"Ring"));
-        for(int row=0;row<2;++row){int v=row?live[16*side+11+3*j]:live[44+side*2+j];double top=y+row*26;
+        for(int row=0;row<2;++row){int v=row?live[16*side+11+3*j]:live[16*side+10+3*j];double top=y+row*26;
             guide::box(cr,x+133,top,306,13,5,.16,.22,.28);
             if(v>0){double w=306*v/1000.;guide::box(cr,x+133,top,w,13,std::min(5.,w/2),row?.32:.27,row?.9:.65,row?.74:.99);}
             guide::fit(cr,x+461,top+13,82,20,pct(v),row?.45:.51,row?.96:.75,row?.76:1.);

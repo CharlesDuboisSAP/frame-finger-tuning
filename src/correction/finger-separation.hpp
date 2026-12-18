@@ -1,5 +1,8 @@
 #pragma once
 #include "live-meters.hpp"
+#include "frame-settings-profile.hpp"
+#include "frame-dynamic-baselines.hpp"
+#include "finger-deadzone.hpp"
 namespace separation {
 using Range=std::array<int,4>;
 using Sample=live_meter::Samples;
@@ -17,19 +20,46 @@ struct Hand {
     bool valid()const{return (mode!=2||saved)&&mode>=0&&mode<=2&&wide(window)&&leak[0]>=0&&leak[0]<=600&&leak[1]>=0&&leak[1]<=600;}
 };
 using Config=std::array<Hand,2>;
-inline Config read(const std::string& file){
+// A preset writes ordinary editable thresholds. Never subtract another
+// fraction of the already calibrated signal in the skeleton callback.
+inline void preset(frame_settings::Profile& p){
+    for(unsigned row=0;row<8;++row)if(row%4>=2){
+        auto& f=p.fingers[row];
+        f.selected=true;f.dynamic=false;
+        f.threshold=frame_correction::manualThreshold(.25,f.fullTouch);
+    }
+}
+inline bool isPreset(const frame_settings::Profile& p,int side){
+    for(int i=2;i<4;++i){
+        const auto& f=p.fingers[4*side+i];
+        if(!f.selected||f.dynamic||std::abs(f.threshold-.25)>1e-6)return false;
+    }
+    return true;
+}
+inline void migrate(frame_settings::Profile& p,const Config& cfg,const frame_beta::Baselines& baselines){
+    for(unsigned row=0;row<8;++row){
+        if(row%4<2||cfg[row/4].mode!=1)continue;
+        auto& f=p.fingers[row];
+        if(!f.selected||(f.dynamic?bool(baselines[row]):f.threshold!=0.))continue;
+        f.dynamic=false;
+        f.threshold=frame_correction::manualThreshold(.25,f.fullTouch);
+    }
+}
+inline Config read(const std::string& file,bool* legacy=nullptr){
     std::ifstream f(file);std::string tag;Config c{};
-    if(!(f>>tag)||tag!="FRAME_SEPARATION_1")return {};
+    if(!(f>>tag)||(tag!="FRAME_SEPARATION_1"&&tag!="FRAME_SEPARATION_2"))return {};
+    const bool old=tag=="FRAME_SEPARATION_1";
     for(auto& h:c){
         if(!(f>>h.saved>>h.mode>>h.leak[0]>>h.leak[1]))return {};
         for(int& x:h.window)if(!(f>>x))return {};
         if(!h.valid())return {};
     }
     if(f>>tag)return {};
+    if(legacy)*legacy=old;
     return c;
 }
 inline bool save(const std::string& file,const Config& c){
-    std::ostringstream body;body<<"FRAME_SEPARATION_1";
+    std::ostringstream body;body<<"FRAME_SEPARATION_2";
     for(auto h:c){
         if(!h.valid())return false;
         body<<' '<<h.saved<<' '<<h.mode<<' '<<h.leak[0]<<' '<<h.leak[1];

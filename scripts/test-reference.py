@@ -44,6 +44,32 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(errors,{"left-open":0,"left-fist":16,"right-open":0,"right-fist":0})
         self.assertEqual(reference.collect(lambda:8,read,1)[1],{"update":8})
 
+    def test_invalid_handle_uses_installed_poses(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=b''.join(hand(s,p) for s in ("left","right") for p in (1,2))
+            path=Path(d)/"reference.bin"
+            def failed(report):
+                report("left-open",3)
+                return None
+            with patch.object(reference,"capture",side_effect=failed), \
+                 patch.object(reference,"installed_runtime",return_value=Path(d)), \
+                 patch.object(reference,"runtime_poses",return_value=data) as fallback:
+                self.assertEqual(reference.main(path),0)
+                self.assertEqual(path.read_bytes(),data)
+                fallback.assert_called_once_with(Path(d)/"resources/anims/hand_right_poses.glb")
+            with patch.object(reference,"capture",return_value=None), \
+                 patch.object(reference,"installed_runtime",return_value=Path(d)):
+                self.assertEqual(reference.main(path),1)
+                self.assertEqual(path.read_bytes(),data)
+
+    def test_runtime_file_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"poses.glb"
+            for corrupt in (b"bad",bytes(200),struct.pack("<4sIII4s",b"glTF",2,32,4,b"JSON")+b"null"+bytes(8)):
+                path.write_bytes(corrupt)
+                with self.assertRaises((ValueError,struct.error)):
+                    reference.runtime_poses(path)
+
     def test_invalid_never_replaces_cache(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"reference.bin"

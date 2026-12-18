@@ -7,7 +7,7 @@ fn pack(v: &[i32]) -> u64 {
 }
 fn parse(text: &str) -> Option<[u64; 2]> {
     let mut words = text.split_whitespace();
-    if words.next()? != "FRAME_SEPARATION_1" {
+    if !matches!(words.next()?, "FRAME_SEPARATION_1" | "FRAME_SEPARATION_2") {
         return None;
     }
     let mut out = [0; 2];
@@ -60,7 +60,6 @@ fn thresholds(pair: [f32; 2], policy: u64, kind: i32, w: [i32; 4]) -> [i32; 2] {
         let lo = w[2 * j];
         let hi = w[2 * j + 1];
         let fraction = match kind {
-            1 | 3 => 0.25,
             2 => ratio(policy, j) * pair[1 - j],
             _ => return -1,
         };
@@ -73,10 +72,9 @@ fn correct(pair: [f32; 2], policy: u64, windows: [i32; 4]) -> ([f32; 2], i32) {
         return (pair, 0);
     }
     if kind == 1 || policy >> 2 & ((1 << 40) - 1) != pack(&windows) {
-        return (
-            pair.map(|v| ((v - 0.25) / 0.75).max(0.)),
-            if kind == 1 { 1 } else { 3 },
-        );
+        // The simple preset is an editable calibration window, already
+        // applied by channels. Stale measurements must not add another floor.
+        return (pair, if kind == 1 { 1 } else { 3 });
     }
     if pair[0] == pair[1] {
         return (pair, 2);
@@ -114,8 +112,8 @@ mod tests {
         let [p, q] = policies();
         assert_eq!(correct([1., 0.30], p, W), ([1., 0.], 2));
         assert_eq!(correct([0.18, 1.], p, W), ([0., 1.], 2));
-        assert_eq!(correct([0.625, 0.25], q, W), ([0.5, 0.], 1));
-        assert_eq!(correct([0.25, 1.], p, [0, 900, 50, 850]), ([0., 1.], 3));
+        assert_eq!(correct([0.625, 0.25], q, W), ([0.625, 0.25], 1));
+        assert_eq!(correct([0.25, 1.], p, [0, 900, 50, 850]), ([0.25, 1.], 3));
         assert_eq!(correct([0.25, 1.], 0, W), ([0.25, 1.], 0));
         assert_eq!(
             apply(47, [Some(0.2), Some(1.)], W, false).0,
@@ -128,8 +126,8 @@ mod tests {
         let [p, q] = policies();
         assert_eq!(thresholds([1., 0.], p, 2, W), [20, 290]);
         assert_eq!(thresholds([0., 1.], p, 2, W), [178, 50]);
-        assert_eq!(thresholds([0., 0.], q, 1, W), [240, 250]);
-        assert_eq!(thresholds([1., 1.], p, 3, W), [240, 250]);
+        assert_eq!(thresholds([0., 0.], q, 1, W), [-1, -1]);
+        assert_eq!(thresholds([1., 1.], p, 3, W), [-1, -1]);
         assert_eq!(thresholds([1., 1.], 0, 0, W), [-1, -1]);
         for n in 1..=1000 {
             let x = n as f32 / 1000.;

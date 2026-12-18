@@ -47,7 +47,7 @@ inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag){
  cairo_arc(cr,x,y,drag?18:15,0,6.283185);cairo_set_source_rgb(cr,.38,.94,.78);cairo_fill(cr);
  cairo_arc(cr,x,y,6,0,6.283185);cairo_set_source_rgb(cr,.06,.19,.20);cairo_fill(cr);
  fit(cr,931,y+7,55,18,"100",.70,.81,.90,true);
- fit(cr,994,y-2,163,17,zh?cj("0% 直出","0% 補間なし"):"0% Direct",.80,.88,.94,true);
+ fit(cr,994,y-2,163,17,zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off",.80,.88,.94,true);
  fit(cr,994,y+20,163,16,zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag",.65,.77,.88,true);
 }
 inline void banner(cairo_t* cr,const std::string& label,bool warn,double y){

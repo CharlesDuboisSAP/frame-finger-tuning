@@ -107,8 +107,81 @@ def collect(update, read, rounds=10):
     return None, errors, rounds
 
 
+def runtime_poses(path):
+    """Read SteamVR's own two reference frames locally if actions are unbound."""
+    if path.stat().st_size > 4*1024*1024:
+        raise ValueError('size')
+    blob = path.read_bytes()
+    magic, version, size, length, kind = struct.unpack_from('<4sIII4s', blob)
+    end = 20 + length
+    if (magic,version,size,kind) != (b'glTF',2,len(blob),b'JSON'):
+        raise ValueError('header')
+    length, kind = struct.unpack_from('<I4s',blob,end)
+    if kind != b'BIN\0' or end+8+length != size:
+        raise ValueError('buffer')
+    doc = json.loads(blob[20:end])
+    nodes = doc['nodes']
+    if len(nodes)!=32 or len(doc['animations'])!=1:
+        raise ValueError('skeleton')
+    labels = ['Root','wrist_r']
+    for digit in ('thumb','index','middle','ring','pinky'):
+        labels.extend('finger_'+digit+'_'+part for part in
+                      ([] if digit=='thumb' else ['meta_r'])+['0_r','1_r','2_r','r_end'])
+    labels.extend('finger_'+d+'_r_aux' for d in ('thumb','index','middle','ring','pinky'))
+    if [n['name'].removeprefix('REF:') for n in nodes[1:]]!=labels:
+        raise ValueError('joint order')
+    anim = doc['animations'][0]
+
+    def sample(index,frame,n):
+        a = doc['accessors'][index]
+        v = doc['bufferViews'][a['bufferView']]
+        if (a['type']!='VEC'+str(n) or a['componentType']!=5126 or 'sparse' in a
+                or v.get('buffer',0)!=0 or not 0<=frame<a['count']):
+            raise ValueError('accessor')
+        stride = v.get('byteStride',n*4)
+        offset = a.get('byteOffset',0)+frame*stride
+        start = v.get('byteOffset',0)
+        if stride<n*4 or not 0<=offset<=v['byteLength']-4*n or not 0<=start<=length-v['byteLength']:
+            raise ValueError('offset')
+        return struct.unpack_from('<%df'%n,blob,end+8+start+offset)
+
+    def pose(frame,left):
+        rows = [dict(n) for n in nodes]
+        for channel in anim['channels']:
+            node = channel['target']['node']
+            key = channel['target']['path']
+            if key in ('translation','rotation'):
+                sampler = anim['samplers'][channel['sampler']]
+                rows[node][key] = sample(sampler['output'],frame,3 if key=='translation' else 4)
+        data = bytearray()
+        for i,node in enumerate(rows[1:]):
+            x,y,z = node['translation']
+            a,b,c,w = node['rotation']
+            # Root children use a 180-degree Y rotation in OpenVR. Mirror the
+            # wrist, knuckles and local finger chains in their own parent spaces.
+            if i==1 or i>=26:
+                x,z = -x,-z
+                w,a,b,c = -b,c,w,-a
+                if left:
+                    x,b,c = -x,-b,-c
+            elif left and i in (2,6,11,16,21):
+                x = -x
+                w,a,b,c = -a,w,-c,b
+            elif left and i>1:
+                x,y,z = -x,-y,-z
+            data.extend(struct.pack('<8f',x,y,z,1,w,a,b,c))
+        return data
+    data = b''.join(pose(frame,left) for left in (True,False) for frame in (0,1))
+    if not usable(data):
+        raise ValueError('range')
+    return data
+
+def installed_runtime():
+    return Path(json.loads((Path.home()/'.config/openvr/openvrpaths.vrpath').read_text())['runtime'][0])
+
+
 def capture(report):
-    runtime = Path(json.loads((Path.home()/'.config/openvr/openvrpaths.vrpath').read_text())['runtime'][0])
+    runtime = installed_runtime()
     lib = c.CDLL(str(runtime/'bin/linuxarm64/libopenvr_api.so'))
     err = I()
     lib.VR_InitInternal(byref(err), 3)
@@ -172,12 +245,21 @@ def main(target):
     started = time.monotonic()
     def report(key, code):
         elapsed = int((time.monotonic()-started)*1000)
-        reason = 'ok' if not code or key=='polls' else 'invalid' if code==-1 else 'os' if key=='io' else 'openvr'
+        reason = 'ok' if not code or key=='polls' else 'invalid' if code==-1 else 'os' if key in ('io','asset') else 'openvr'
         print('FFT1 ref-'+key, code, elapsed, reason, file=sys.stderr, flush=True)
     try:
-        data = capture(report)
+        try:
+            data = capture(report)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            report('io', getattr(exc,'errno',None) or -1)
+            data = None
         if data is None:
-            return 1
+            try:
+                data = runtime_poses(installed_runtime()/'resources/anims/hand_right_poses.glb')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, struct.error, OverflowError) as exc:
+                report('asset',getattr(exc,'errno',None) or -1)
+                return 1
+            report('asset',0)
         publish(target, data)
         report('ready', 0)
         return 0

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #ifdef FRAME_CURL
+extern "C" bool framecurl_native4();
+extern "C" int framecurl_native_value(unsigned,unsigned);
 extern "C" void framecurl_window(unsigned,unsigned,float,float);
 extern "C" void framecurl_compensation(bool);
 extern "C" uint64_t framecurl_observations(unsigned);
@@ -142,9 +144,11 @@ public:
 #endif
      }
 #ifdef FRAME_CURL
+     const bool native4=framecurl_native4();
+     const auto reading=[&]{return native4?framecurl_native_value(r->binding.device.index,row%4):r->rawInput.load();};
      if(r->windowUntil&&now<r->windowUntil&&now>=r->lastCheck+140){
       const uint64_t frames=framecurl_observations(r->binding.device.index);
-      const int value=r->rawInput.load();
+      const int value=reading();
       if(!frames||frames<=r->skeletonCount||now>r->lastCheck+500||value<0||value>1000)r->checks=0;
       else if(r->checks<r->steady.size())r->steady[r->checks++]=value;
       r->lastCheck=now;r->skeletonCount=frames;
@@ -169,11 +173,16 @@ public:
        // A steady final 3/4 second tolerates settling at the start of the capture.
        std::array<int,3> end{{r->steady[r->checks-3],r->steady[r->checks-2],r->steady[r->checks-1]}};
        std::sort(end.begin(),end.end());
-       stable=end.back()-end.front()<=75&&std::abs(end[1]-r->rawInput.load())<=80;
+       const int current=reading();
+       stable=current>=0&&end.back()-end.front()<=75&&std::abs(end[1]-current)<=80;
        resting=end[1]/1000.f;
       }
-#endif
+      // Native calibration must never learn a capacitive zero when bone data is stale.
+      if(native4&&!stable){r->sampleCount=0;}
+      if(native4?stable:(stable||confirmedZero||r->sampleCount>=3)){
+#else
       if(stable||confirmedZero||r->sampleCount>=3){
+#endif
        auto first=r->learningSamples.begin();
        auto median=first+r->sampleCount/2;
        if(!confirmedZero)std::nth_element(first,median,first+r->sampleCount);
@@ -266,6 +275,10 @@ public:
    }
   // Observation records only real successful calls; false cannot map or learn.
   const auto address=reinterpret_cast<uintptr_t>(receiver);
+#ifdef FRAME_CURL
+  // Preserve the original scalar when the skeleton, not this scalar, is calibrated.
+  if(framecurl_native4())allowCorrection=false;
+#endif
   const auto witnessed=record->receiver.load();float output=input;
   std::unique_lock<std::mutex> lock(record->samples,std::try_to_lock);
   if(lock.owns_lock()){

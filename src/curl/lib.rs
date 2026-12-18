@@ -2,6 +2,7 @@
 mod channels;
 mod controller;
 mod filter;
+mod native;
 mod poses;
 mod separation;
 mod smoothing;
@@ -124,6 +125,40 @@ pub extern "C" fn framecurl_smoothing(percent: u32) {
         SMOOTHING.store(percent, Release);
     }
 }
+static NATIVE_INPUT: [[AtomicU32; 4]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 4] }; 2];
+static METER_PAD: [AtomicU64; 2] = [const { AtomicU64::new(u64::MAX) }; 2];
+static METER_MODE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+fn native_read(side: usize) -> [Option<f32>; 4] {
+    let time = METER_TIME[side].load(Acquire);
+    if time == 0
+        || ms().saturating_sub(time) >= 120
+        || METER_MODE[side].load(Acquire) & native::NATIVE == 0
+    {
+        return [None; 4];
+    }
+    NATIVE_INPUT[side].each_ref().map(|n| {
+        let x = f32::from_bits(n.load(Relaxed));
+        x.is_finite().then_some(x)
+    })
+}
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_native4() -> bool {
+    MODE.load(Acquire) & native::NATIVE != 0 && SESSION.load(Acquire) > ms()
+}
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_native_value(id: u32, finger: u32) -> i32 {
+    if !(1..64).contains(&id) || finger >= 4 || !framecurl_native4() {
+        return -1;
+    }
+    let side = if id == LEFT.load(Acquire) {
+        0
+    } else if id == RIGHT.load(Acquire) {
+        1
+    } else {
+        return -1;
+    };
+    native_read(side)[finger as usize].map_or(-1, |x| (x * 1000.).round() as i32)
+}
 static METER_VALUES: [[AtomicU32; 5]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 5] }; 2];
 static METER_TIME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -193,7 +228,8 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         if id >= 64 || HANDS.load(Acquire) & (1 << side) == 0 {
             continue;
         }
-        let level = channels::levels(id as usize, mode);
+        let raw4 = (mode & native::NATIVE != 0).then(|| native_read(side));
+        let level = channels::from_input(id as usize, mode, raw4);
         for j in 0..2 {
             dest[44 + side * 2 + j] = level.before[j]
                 .map(|v| (v * 1000.).round() as i32)
@@ -206,26 +242,30 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         for j in 0..3 {
             dest[32 + 4 * side + j] = (level.zones[j] * 1000.).round() as i32;
         }
+        let last = METER_TIME[side].load(Acquire);
+        let fresh =
+            last > 0 && ms().saturating_sub(last) < 120 && METER_MODE[side].load(Acquire) == mode;
         if level.target[0].is_some() {
-            if let Some(p) = thumb::location(side, level.signal, level.contact, false) {
+            if let Some(mut p) = thumb::location(side, level.signal, level.contact, false) {
+                let packed = METER_PAD[side].load(Relaxed);
+                if fresh && packed != u64::MAX {
+                    p.lateral = f32::from_bits((packed >> 32) as u32);
+                    p.forward = f32::from_bits(packed as u32);
+                }
                 dest[35 + side * 4] = 500 + (p.lateral * 10.).round() as i32;
                 dest[40 + side] = 500 + (p.forward * 10.).round() as i32;
                 dest[42 + side] = (p.contact * 1000.).round() as i32;
             }
         }
-        let last = METER_TIME[side].load(Acquire);
         for j in 0..5 {
             let current = f32::from_bits(METER_VALUES[side][j].load(Relaxed));
-            let shown = if last > 0
-                && ms().saturating_sub(last) < 120
-                && level.target[j].is_some()
-                && current.is_finite()
-            {
+            let shown = if fresh && level.target[j].is_some() && current.is_finite() {
                 Some(current)
             } else {
                 level.target[j].or(level.mapped[j])
             };
-            for (k, v) in [level.raw[j], shown, level.target[j]]
+            // Blue is always capacitance. Calibration needs the selected unfiltered input.
+            for (k, v) in [level.raw[j], shown, level.input[j]]
                 .into_iter()
                 .enumerate()
             {
@@ -296,6 +336,7 @@ pub unsafe extern "C" fn framecurl_frame() {
         .enumerate()
     {
         if old != ids[side] {
+            METER_TIME[side].store(0, Release);
             thumb::clear(side);
         }
     }
@@ -307,7 +348,7 @@ pub unsafe extern "C" fn framecurl_frame() {
         .trim()
         .parse::<u32>()
         .unwrap_or(0);
-    let mode = if mode <= 14 && mode & 3 != 3 { mode } else { 0 };
+    let mode = if mode <= 30 && mode & 3 != 3 { mode } else { 0 };
     if REF.get().is_none() {
         if let Some(poses) = get_refs() {
             let _ = REF.set(poses);
@@ -349,11 +390,12 @@ pub unsafe extern "C" fn framecurl_frame() {
             ready as i32,
             to_pct(thumb[0]),
             to_pct(thumb[1]),
-            mode
+            native::effective(mode)
         ),
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
-    report(&format!("mode={mode} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    let native4 = mode & native::NATIVE != 0;
+    report(&format!("mode={mode} native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -397,7 +439,9 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         drop(slot);
         return pass();
     };
-    let level = channels::levels(id as usize, mode);
+    let raw4 = (mode & native::NATIVE != 0)
+        .then(|| native::curls(raw, &reference[side * 2], &reference[side * 2 + 1]));
+    let level = channels::from_input(id as usize, mode, raw4);
     let mut target = level.target;
     if target[0].is_none()
         || !slot.as_ref().is_some_and(|s| {
@@ -416,10 +460,16 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     } else {
         None
     };
-    let previous = slot.as_ref().filter(|s| s.handle == h && s.mode == mode);
+    let previous = slot
+        .as_ref()
+        .filter(|s| s.handle == h && (s.mode ^ mode) & !native::NATIVE == 0);
     let dt = previous.map_or(0., |s| now.saturating_duration_since(s.when).as_secs_f32());
     let mut tracking = previous.map(|s| s.tracking).unwrap_or_default();
-    tracking.apply(&mut target, &mut point, dt, SMOOTHING.load(Acquire));
+    if previous.is_some_and(|s| s.mode != mode) {
+        tracking.reset_fingers();
+    }
+    let smoothing = SMOOTHING.load(Acquire);
+    tracking.apply(&mut target, &mut point, dt, smoothing);
     poses::pose(
         &mut output,
         &reference[side * 2],
@@ -460,6 +510,18 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         for (dest, v) in METER_VALUES[side].iter().zip(target) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }
+        if let Some(values) = raw4 {
+            for (dest, v) in NATIVE_INPUT[side].iter().zip(values) {
+                dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+            }
+        }
+        METER_PAD[side].store(
+            point.map_or(u64::MAX, |p| {
+                ((p.lateral.to_bits() as u64) << 32) | p.forward.to_bits() as u64
+            }),
+            Relaxed,
+        );
+        METER_MODE[side].store(mode, Release);
         METER_TIME[side].store(ms(), Release);
         COUNTS[side].fetch_add(1, Relaxed);
     }

@@ -226,7 +226,8 @@ def valid_profile(data):
     except (StopIteration,ValueError):return False
 
 def valid_mode(raw):
-    return bool(re.fullmatch(rb'(?:[01245689]|1[0234])',raw.strip()))
+    value=raw.strip()
+    return bool(re.fullmatch(rb'(?:0|[1-9][0-9]?)',value) and int(value)<=30 and int(value)&3!=3)
 
 def valid_settings():
     profile=STATE/'preferences.txt'
@@ -255,6 +256,13 @@ def reference_details():
         for line in records:
             match=re.fullmatch(rb'FFT1 (ref-[a-z0-9-]{1,26}) (-?\d{1,6}) (\d{1,6}) (ok|invalid|openvr|poses|timeout|os)',line)
             if match:trace(*(v.decode('ascii') for v in match.groups()))
+    try:
+        flags=(STATE/'curl-status.txt').read_text().split()
+        for flag in flags:
+            if re.fullmatch(r'smoothing=(?:[0-9]{1,2}|100)',flag):trace('smoothing',int(flag.split('=')[1]))
+        if 'native4=true' in flags:trace('input-native')
+        elif 'native4=false' in flags:trace('input-caps')
+    except OSError:pass
     pending=reference_pending()
     if pending:
         if valid_reference(STATE/'reference.bin'):trace('ref-wait-ack')
@@ -475,7 +483,7 @@ def restore_settings(old,reference,allowed):
                 if disabled.is_file() and not disabled.is_symlink() and disabled.stat().st_size<=1024:
                     value=json.loads(disabled.read_bytes())['mode']
                     raw=f'{value}\n'.encode()
-                if type(value) is int and 0<=value<=14 and value&3!=3:mode=raw
+                if type(value) is int and 0<=value<=30 and value&3!=3:mode=raw
             except (KeyError,TypeError,ValueError):pass
     save(STATE/'curl-mode.txt',mode)
 
@@ -629,7 +637,7 @@ def manage(action,permit,expected):
             try:
                 if disabled is not None:
                     mode=json.loads(disabled)['mode']
-                    require(type(mode) is int and 0<=mode<=14 and mode&3!=3)
+                    require(type(mode) is int and 0<=mode<=30 and mode&3!=3)
                     save(STATE/'curl-mode.txt',f'{mode}\n'.encode())
                     DISABLED.unlink()
                 dashboard(tmp,'enable')

@@ -233,12 +233,12 @@ int main(int argc,char** argv){
 #ifdef FRAME_CURL
     int curlMode=0,readyCurl=0,actualMode=0;
     const auto modePath=directory+"/curl-mode.txt";
-    {std::ifstream mf(modePath);if(!(mf>>curlMode)||curlMode<0||curlMode>14||(curlMode&3)==3)curlMode=0;}
+    {std::ifstream mf(modePath);if(!(mf>>curlMode)||curlMode<0||curlMode>30||(curlMode&3)==3)curlMode=0;}
     auto nextThumb=std::chrono::steady_clock::now();
 #endif
     frame_settings::Profile profile;
 #ifdef FRAME_CURL
-    if(!std::filesystem::exists(path)&&!startOff&&curlMode==13){
+    if(!std::filesystem::exists(path)&&!startOff&&(curlMode&15)==13){
         profile.requested=true;
         for(auto& f:profile.fingers){f.selected=true;f.dynamic=true;}
     }
@@ -248,6 +248,21 @@ int main(int argc,char** argv){
         std::cout<<"SettingsUI: saved profile loaded; live correction OFF\n"<<std::flush;
     }
 #ifdef FRAME_UI_ALL_FINGERS_BETA
+    const auto pairPath=directory+"/finger-separation.txt";
+    bool migratePair=!std::filesystem::exists(pairPath);
+    auto pairCfg=separation::read(pairPath,&migratePair);
+#ifdef FRAME_CURL
+    if(migratePair){
+        std::ifstream input(directory+"/dynamic-baselines.txt");
+        const std::string data((std::istreambuf_iterator<char>(input)),{});
+        auto upgraded=profile;
+        separation::migrate(upgraded,pairCfg,frame_beta::parseBaselines(data,profile.baselineReset));
+        // Write the V2 marker last. On subsequent launches even an explicitly
+        // edited 0% must stay zero.
+        if(!frame_settings::saveFile(path,upgraded)||!separation::save(pairPath,pairCfg))return 2;
+        profile=upgraded;
+    }
+#endif
     if(startOff)profile.requested=false;
     if(!frame_settings::saveFile(directory+"/beta-live-profile.txt",profile))return 2;
     frame_beta::UiStatus betaStatus;
@@ -334,8 +349,6 @@ int main(int argc,char** argv){
     live_meter::Samples live{};live.fill(-1);
     uint64_t liveStamp=0;
     const auto zonePath=directory+"/thumb-space.txt";
-    const auto pairPath=directory+"/finger-separation.txt";
-    auto pairCfg=separation::read(pairPath);
     bool pairPage=false;int pairStep=-1;
     guide::Time pairAt{};
     std::array<separation::Capture,2> pairCapture{};
@@ -404,7 +417,11 @@ int main(int argc,char** argv){
         thumbCapture=0;dirty=true;
     };
     auto lastActionTime=live_meter::Clock::time_point{};
-    const auto pairReady=[&]{return profile.requested&&betaStatus.valid&&betaStatus.on&&(curlMode&4)&&(actualMode&4)&&readyCurl;};
+    const auto effectiveMode=[&]{return (curlMode&16)?(curlMode&8)|5:curlMode;};
+    const auto sourceLabel=[&]{return (curlMode&16)?
+        (chinese?cj("四指原生输入 · 已开","4 指の標準入力 · オン"):"Native fingers · On"):
+        (chinese?cj("四指原生输入 · 已关","4 指の標準入力 · オフ"):"Native fingers · Off");};
+    const auto pairReady=[&]{return profile.requested&&betaStatus.valid&&betaStatus.on&&(effectiveMode()&4)&&(actualMode&4)&&readyCurl;};
     const auto batchReady=[&]{
         return profile.requested&&betaStatus.valid&&betaStatus.on&&betaStatus.witnessed!=0;
     };
@@ -514,7 +531,7 @@ int main(int argc,char** argv){
                 if(fullTouchAt&&heartbeatNow>=fullDeadline&&heartbeatNow<fullDeadline+std::chrono::milliseconds(1500)){
                     for(unsigned row=0;row<8;++row){
                         if(maxRow>=0&&int(row)!=maxRow)continue;
-                        auto v=live[(row/4)*16+4+(row%4)*3];
+                        auto v=live[(row/4)*16+6+(row%4)*3]; // unfiltered calibration source
                         if((betaStatus.witnessed&(1u<<row))&&v>=0)fullTouchSamples[row].push_back(v);
                     }
                 }
@@ -722,7 +739,7 @@ int main(int argc,char** argv){
                 if((pairStep>=0||thumbCapture||batchPrepareUntil||fullTouchAt||!pendingLearnId.empty())&&action!=701){break;}
                 if(action==702){pairPage=!pairPage;noticeUntil={};pairDraft={};dirty=true;exitArmed=false;break;}
                 if(action==703||action==704){
-                    if(!(curlMode&4))toast(chinese?cj("请先开启五指纯电容。","まず全指の静電容量検出をオンにしてください。"):"Enable all capacitive tracking first.");
+                    if(!(effectiveMode()&4))toast(chinese?cj("请先开启五指纯电容。","まず全指の静電容量検出をオンにしてください。"):"Enable all capacitive tracking first.");
                     else if(!pairReady())toast(chinese?cj("请先开启补偿，等待手柄输入。","まず補正をオンにして入力を待ってください。"):"Enable correction and wait for controllers.");
                     else if(!separation::wide(separation::ranges(live,0))&&!separation::wide(separation::ranges(live,1)))toast(chinese?cj("请先完成张手和握紧校准，确保两指启用且行程足够。","基本調整を完了し、両指の補正と可動範囲を確認してください。"):"Complete basic setup. Enable both fingers and check their ranges.");
                     else if(action==704&&!pairDraft[0].steps&&!pairDraft[1].steps)toast(chinese?cj("请先采集无名指。","まず薬指を測定してください。"):"Measure the ring finger first.");
@@ -733,9 +750,24 @@ int main(int argc,char** argv){
                     auto next=pairCfg;bool measured=false;
                     for(auto& h:next){if(action==706){if(h.saved){h.mode=2;measured=true;}else h.mode=1;}
                         else h.mode=action==705?1:0;}
-                    if(action==706&&!measured)toast(chinese?cj("请先完成两步采集。","まず両方の測定を完了してください。"):"Complete both steps first.");
-                    else if(!separation::save(pairPath,next))toast(chinese?cj("保存失败，保留原值。","保存に失敗しました。前の値を保持します。"):"Save failed. Settings retained.");
-                    else {pairCfg=next;pairDraft={};toast(action==705?(chinese?cj("已选择简易模式，前 25% 为死区。","簡易モードを選択しました。最初の 25% は無効です。"):"Simple selected. First 25% ignored."):action==706?(chinese?cj("已选择实测模式。未测量或基准改变时使用简易模式。","測定値を使用します。未測定または基準変更時は簡易モードになります。"):"Measured selected. Missing or changed ranges use Simple."):(chinese?cj("分指修正已关闭，保留基础校准。","連動補正をオフにしました。基本調整は残ります。"):"Separation off. Basic calibration retained."));}
+                    if(action==706&&!measured){
+                        toast(chinese?cj("请先完成两步采集。","まず両方の測定を完了してください。"):"Complete both steps first.");
+                        break;
+                    }
+                    auto edited=profile;
+                    if(action==705)separation::preset(edited);
+                    const auto livePath=directory+"/beta-live-profile.txt";
+                    if((action==705&&(!frame_settings::saveFile(livePath,edited)||!frame_settings::saveFile(path,edited)))||
+                       !separation::save(pairPath,next)){
+                        if(action==705){frame_settings::saveFile(livePath,profile);frame_settings::saveFile(path,profile);}
+                        toast(chinese?cj("保存失败，保留原值。","保存に失敗しました。前の値を保持します。"):"Save failed. Settings retained.");
+                        break;
+                    }
+                    if(action==705){profile=edited;++profileRevision;}
+                    pairCfg=next;pairDraft={};
+                    toast(action==705?(chinese?cj("已写入预设，可在精细调节直接修改死区。","プリセットを適用しました。詳細設定で変更できます。"):"Preset applied. Edit deadzones in Fine tuning."):
+                        action==706?(chinese?cj("已启用实测修正。范围改变时仅使用基础校准。","測定値を適用。範囲変更後は基本調整のみ使用します。"):"Measured correction on. Changed ranges use basic calibration."):
+                        (chinese?cj("分指修正已关闭，保留基础校准。","連動補正をオフにしました。基本調整は残ります。"):"Separation off. Basic calibration retained."));
                     break;
                 }
                 if(action==700){zeroDone=0;zeroCount=-1;zeroMiss.clear();quickPage=!quickPage;dirty=true;resetConfirmUntil.reset();exitArmed=false;break;}
@@ -798,8 +830,13 @@ int main(int argc,char** argv){
                     message=chinese?cj("请先完成或取消拇指采样。","先に親指の測定を完了またはキャンセルしてください。"):"Finish or cancel thumb capture first.";
                     dirty=true;break;
                 }
-                if((action>=401&&action<=404)||action==708){
+                if((action>=401&&action<=405)||action==708){
                     int wanted=action==708?13:curlMode;
+                    if(action==405)wanted^=16;
+                    if((action==401||action==402)&&(curlMode&16)){
+                        toast(chinese?cj("请先关闭四指原生输入，再调整分组模式。","4 指の標準入力をオフにしてから変更してください。"):"Turn off Native fingers before changing the groups.");
+                        break;
+                    }
                     if(action==401)wanted=(curlMode&~3)|((1+(curlMode&3))%3);
                     if(action==402)wanted^=4;
                     if(action==403)wanted^=8;
@@ -813,6 +850,11 @@ int main(int argc,char** argv){
                       if(action==402)label=(wanted&4)?(chinese?cj("无名指和小拇指已使用电容映射","薬指と小指を静電容量モードにしました"):"Ring and pinky use capacitive mapping"):(chinese?cj("无名指和小拇指已恢复原生","薬指と小指を標準に戻しました"):"Ring and pinky returned to native");
                       if(action==403)label=(wanted&8)?(chinese?cj("已开启拇指电容估算","親指の推定をオンにしました"):"Thumb estimation on"):(chinese?cj("拇指已恢复原生","親指を標準に戻しました"):"Thumb estimation off");
                       if(action==708)label=chinese?cj("已选择五指纯电容模式。","全指を静電容量モードにしました。"):"All fingers set to capacitive.";
+                      if(action==405){
+                        label=(wanted&16)?(chinese?cj("四指改用原生手骨弯曲量，拇指保持原设置。","4 指は標準の曲げ量を使用します。親指は変更しません。"):"Using native curl for four fingers. Thumb unchanged."):
+                            (chinese?cj("已恢复四指原有输入，拇指保持原设置。","4 指を以前の入力に戻しました。親指は変更しません。"):"Previous finger inputs restored. Thumb unchanged.");
+                        pairDraft={};zeroCount=fullCount=-1;zeroDone=0;
+                      }
                       if(action==404)label=chinese?cj("手骨已恢复原生，保留校准设置","標準の手に戻しました。調整結果は保持されます"):"Native skeleton selected. Calibration retained.";
                       toast(label);
                     }else message=chinese?cj("手骨模式保存失败。","モードを保存できません。"):"Unable to save skeleton mode.";
@@ -853,6 +895,7 @@ int main(int argc,char** argv){
                         for(auto& finger:cleared.fingers){
                             finger.dynamic=false;finger.threshold=0.;finger.fullTouch=1.;
                         }
+                        separation::preset(cleared);
                         const auto live=directory+"/beta-live-profile.txt";
                         if(frame_settings::saveFile(live,cleared)&&frame_settings::saveFile(path,cleared)){
                             profile=cleared;++profileRevision;batchResult.reset();thumbDone=0;zeroCount=fullCount=-1;zeroMiss.clear();fullMiss.clear();
@@ -989,7 +1032,7 @@ int main(int argc,char** argv){
             nextThumb=std::chrono::steady_clock::now()+std::chrono::milliseconds(180);
             int ok=0,l=-1,r=-1,v=0,requestedMode=0;
             std::ifstream requestFile(modePath);
-            if((requestFile>>requestedMode)&&requestedMode>=0&&requestedMode<=14&&(requestedMode&3)!=3&&requestedMode!=curlMode){
+            if((requestFile>>requestedMode)&&requestedMode>=0&&requestedMode<=30&&(requestedMode&3)!=3&&requestedMode!=curlMode){
                 curlMode=requestedMode;dirty=true;
             }
             std::ifstream tf(directory+"/thumb.txt");std::error_code ec;
@@ -1019,7 +1062,8 @@ int main(int argc,char** argv){
             }else{
             if(!onlyMeters){
             guide::action(cr,buttons,700,24,24,210,48,chinese?cj("返回快速校准","簡単設定に戻る"):"Quick setup");
-            text(cr,260,58,30,chinese?cj("精细调节","詳細設定"):"Fine tuning");
+            guide::fit(cr,248,56,122,25,chinese?cj("精细调节","詳細設定"):"Fine tuning");
+            guide::action(cr,buttons,405,382,24,182,48,sourceLabel(),curlMode&16?2:0);
 
             }
             auto button=[&](double x,double y,double w,int action,const std::string& label){
@@ -1043,7 +1087,7 @@ int main(int argc,char** argv){
                 cairo_close_path(cr);
                 if(disabled)cairo_set_source_rgb(cr,.12,.15,.19);
                 #ifdef FRAME_CURL
-                else if(((action==606||action==616)&&zoneCfg[(action-600)/10].enabled)||(action==401&&(curlMode&3))||(action==402&&(curlMode&4))||(action==403&&(curlMode&8)))cairo_set_source_rgb(cr,.04,.36,.33);
+                else if(((action==606||action==616)&&zoneCfg[(action-600)/10].enabled)||(action==401&&(effectiveMode()&3))||(action==402&&(effectiveMode()&4))||(action==403&&(curlMode&8)))cairo_set_source_rgb(cr,.04,.36,.33);
 #endif
                 else if(action==208)cairo_set_source_rgb(cr,.08,.38,.32);
                 else cairo_set_source_rgb(cr,.14,.22,.31);
@@ -1242,10 +1286,10 @@ int main(int argc,char** argv){
 
             text(cr,295,887,18,profile.requested?(chinese?cj("补偿开启 · 使用各指校准设置","補正オン · 各指の設定を使用"):"Correction on · per-finger settings"):(chinese?cj("补偿关闭 · 原始值直通","補正オフ · 入力をそのまま使用"):"Correction off · raw input"));
             text(cr,782,887,18,!curlMode?(chinese?cj("使用原生手骨","標準の手"):"Native skeleton"):
-              !readyCurl||actualMode!=curlMode?(chinese?cj("等待手柄或验证","入力または検証待ち"):"Waiting for input or validation"):(chinese?cj("映射运行中","マッピング中"):"Mapping active"));
-            const auto style=(curlMode&3)==1?(chinese?cj("纯电容","静電容量"):"Capacitive"):(curlMode&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native");
+              !readyCurl||actualMode!=effectiveMode()?(chinese?cj("等待手柄或验证","入力または検証待ち"):"Waiting for input or validation"):(chinese?cj("映射运行中","マッピング中"):"Mapping active"));
+            const auto style=(curlMode&16)?(chinese?cj("原生弯曲","標準の曲げ"):"Native curl"):(curlMode&3)==1?(chinese?cj("纯电容","静電容量"):"Capacitive"):(curlMode&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native");
             button(33,910,329,401,std::string(chinese?cj("食指和中指  ·  ","人差し指と中指 · "):"Index + middle  ·  ")+style);
-            button(374,910,308,402,(curlMode&4)?(chinese?cj("无名指和小指  ·  电容","薬指と小指 · 静電容量"):"Ring + pinky  ·  Caps"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
+            button(374,910,308,402,(curlMode&16)?(chinese?cj("无名指和小指 · 原生弯曲","薬指と小指 · 標準の曲げ"):"Ring + pinky · Native curl"):(curlMode&4)?(chinese?cj("无名指和小指  ·  电容","薬指と小指 · 静電容量"):"Ring + pinky  ·  Caps"):(chinese?cj("无名指和小指  ·  原生","薬指と小指 · 標準"):"Ring + pinky  ·  Native"));
             button(694,910,258,403,(curlMode&8)?(chinese?cj("拇指  ·  电容估算","親指 · 推定"):"Thumb  ·  Estimated"):(chinese?cj("拇指  ·  原生","親指 · 標準"):"Thumb  ·  Native"));
             button(965,910,203,404,chinese?cj("恢复原生手骨","標準の手に戻す"):"Reset skeleton");
 #endif

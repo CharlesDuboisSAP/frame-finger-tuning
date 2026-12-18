@@ -380,8 +380,20 @@ class Lifecycle(unittest.TestCase):
         saved=list(m.ROOT.parent.glob('frame-finger-recovery-*/preferences.txt'))
         self.assertEqual(saved[0].read_text(),PROFILE)
 
+    def test_four_finger_source(self):
+        self.run_action('install')
+        for mode in range(32):
+            self.assertEqual(m.valid_mode(str(mode).encode()),mode&3!=3)
+        for invalid in (b'32',b'-1',b'00',b'3.0'):
+            self.assertFalse(m.valid_mode(invalid))
+        (m.STATE/'curl-mode.txt').write_text('29')
+        self.run_action('disable')
+        self.run_action('enable')
+        self.assertEqual((m.STATE/'curl-mode.txt').read_text().strip(),'29')
+        self.assertTrue(self.run_action('inspect')['current'])
+
     def test_disable_then_reinstall(self):
-        for value in ('5','0'):
+        for value in ('5','0','29','16'):
             self.run_action('install')
             (m.STATE/'curl-mode.txt').write_text(value)
             self.run_action('disable')
