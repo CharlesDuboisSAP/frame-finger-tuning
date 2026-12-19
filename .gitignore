@@ -16,4 +16,3 @@ reference.bin
 *.pem
 *.key
 .env
-.idea

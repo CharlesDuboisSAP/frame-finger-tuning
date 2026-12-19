@@ -48,6 +48,46 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 **凭据和隐私**　自动发现使用本地名称解析、Steam 广播历史和上次配对地址。候选地址需要本人核对。「保存凭据」默认关闭，开启后通过 Windows 凭据管理器按地址保存并核对主机指纹。点「忘记凭据」删除。自动同步使用独立的配对信息，由 Windows DPAPI 保护。
 
+## 仅安装头显（无需 Windows 电脑）
+
+在 Steam Frame 的桌面模式下，以**头显普通用户**打开终端，不要使用 root 或 sudo。无需 Windows EXE、Protontricks、SSH 或开发工具。以下命令使用[本 Fork 的 ARM64 发布包](https://github.com/CharlesDuboisSAP/frame-finger-tuning/releases/tag/arm64-v0.6.0-1)；如选用新版，请同步修改目录名和下载地址中的标签。
+
+先确认运行环境：
+
+```sh
+uname -m
+python3 --version
+systemctl --user is-active steamvr.service
+```
+
+应分别显示 `aarch64`、Python 3.11 或更高版本及 `active`。若 SteamVR 未运行，先执行 `systemctl --user start steamvr.service`，再检查一次。安装期间保持它运行。将下面的**整个代码块**粘贴到头显终端；下载、校验、解压或安装失败时会停止：
+
+```sh
+(
+  set -e
+  mkdir -p "$HOME/Downloads/frame-finger-arm64-v0.6.0-1"
+  cd "$HOME/Downloads/frame-finger-arm64-v0.6.0-1"
+  url="https://github.com/CharlesDuboisSAP/frame-finger-tuning/releases/download/arm64-v0.6.0-1"
+  curl -fL --retry 3 -o FrameFingerTuning-ARM64.tar.gz "$url/FrameFingerTuning-ARM64.tar.gz"
+  curl -fL --retry 3 -o SHA256SUMS.txt "$url/SHA256SUMS.txt"
+  sha256sum -c SHA256SUMS.txt
+  mkdir -p extracted
+  tar -xzf FrameFingerTuning-ARM64.tar.gz -C extracted
+  cd extracted
+  sh quick.sh install
+)
+```
+
+校验应显示 `OK`；它只能证明下载文件与**同一次发布**的校验文件一致，不能验证发布者身份。安装本身不会重启 SteamVR。等 VRChat、其他 VR 游戏和串流正常退出后，重启**头显 SteamVR**并检查注册：
+
+```sh
+systemctl --user restart steamvr.service
+cd "$HOME/Downloads/frame-finger-arm64-v0.6.0-1/extracted"
+sh quick.sh status
+```
+
+状态输出应包含 `frame_finger_correction`。随后打开头显调校面板并校准手指；一体机 VRChat 不需要电脑端同步程序。以后要卸载，退出 VR 游戏，保持头显 SteamVR 运行，在同一解压目录执行 `sh quick.sh uninstall`，之后重启头显 SteamVR。校准会保留；`off` 只暂停映射，`rollback` 则在有旧版本时恢复旧版。
+
 ## 头显校准
 
 | 步骤 | 操作 |
