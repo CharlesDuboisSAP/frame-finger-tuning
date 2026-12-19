@@ -1,0 +1,155 @@
+name: Build and release headset ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "New tag on this fork (for example, arm64-v0.6.0-1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: headset-release-${{ github.repository }}-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  headset:
+    runs-on: ubuntu-24.04-arm
+    env:
+      OPENVR_VERSION: v2.18.4
+    steps:
+      - name: Check out this fork
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Require a new release tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/* || ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]]; then
+            echo "Select a branch and enter a new tag containing only letters, digits, dots, underscores or hyphens." >&2
+            exit 1
+          fi
+          if [[ -n "$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}")" ]]; then
+            echo "Tag ${RELEASE_TAG} already exists. Choose a new tag; existing releases are never replaced." >&2
+            exit 1
+          fi
+
+      - name: Check out Valve OpenVR v2.18.4 build inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ValveSoftware/openvr
+          ref: v2.18.4
+          path: openvr-sdk
+          persist-credentials: false
+
+      - name: Prepare ARM64 build tools and SDK
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends g++ binutils pkg-config libcairo2-dev libegl-dev libgl-dev
+          test "$(uname -m)" = aarch64
+          test "$(git -C openvr-sdk describe --tags --exact-match HEAD)" = "$OPENVR_VERSION"
+          test -f openvr-sdk/headers/openvr.h
+          test -f openvr-sdk/lib/linuxarm64/libopenvr_api.so
+          readelf -h openvr-sdk/lib/linuxarm64/libopenvr_api.so | grep -q 'Machine:.*AArch64'
+          pkg-config --exists cairo egl gl
+          rustc --version
+          python3 --version
+          mkdir -p "$RUNNER_TEMP/steamvr/bin/linuxarm64"
+          ln -s "$GITHUB_WORKSPACE/openvr-sdk/lib/linuxarm64/libopenvr_api.so" \
+            "$RUNNER_TEMP/steamvr/bin/linuxarm64/libopenvr_api.so"
+          echo "STEAMVR_ROOT=$RUNNER_TEMP/steamvr" >> "$GITHUB_ENV"
+          echo "OPENVR_HEADERS=$GITHUB_WORKSPACE/openvr-sdk/headers" >> "$GITHUB_ENV"
+
+      - name: Build and test the headset archive
+        run: sh scripts/build-headset.sh
+
+      - name: Validate archive and record provenance
+        run: |
+          set -euo pipefail
+          mapfile -t archives < <(find build/community-arm64 -type f -name FrameFingerTuning-ARM64.tar.gz)
+          if (( ${#archives[@]} != 1 )); then
+            echo "Expected exactly one headset archive, found ${#archives[@]}." >&2
+            exit 1
+          fi
+          mkdir -p dist
+          cp -- "${archives[0]}" dist/FrameFingerTuning-ARM64.tar.gz
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import tarfile
+          from pathlib import Path
+
+          path = Path("dist/FrameFingerTuning-ARM64.tar.gz")
+          required = {"payload.json", "quick.sh", "manage-head.py", "install.sh"}
+          binaries = {"frame-finger-settings-beta", "driver_frame_finger_standalone.so",
+                      "frame-release-dashboard"}
+          with tarfile.open(path, "r:gz") as archive:
+              members = archive.getmembers()
+              names = {member.name for member in members}
+              if (len(names) != len(members) or not required | binaries <= names or
+                      any(not member.isfile() or Path(member.name).name != member.name
+                          for member in members)):
+                  raise SystemExit("Unexpected headset archive contents")
+              manifest = json.load(archive.extractfile("payload.json"))
+              if not set(manifest) <= names:
+                  raise SystemExit("Missing manifest member")
+              for name, digest in manifest.items():
+                  data = archive.extractfile(name).read()
+                  if hashlib.sha256(data).hexdigest() != digest:
+                      raise SystemExit(f"Payload hash mismatch: {name}")
+                  if name in binaries and (data[:6] != b"\x7fELF\x02\x01" or
+                                           data[18:20] != b"\xb7\x00"):
+                      raise SystemExit(f"Not an ARM64 ELF: {name}")
+          PY
+          (
+            cd dist
+            sha256sum FrameFingerTuning-ARM64.tar.gz > SHA256SUMS.txt
+          )
+          {
+            echo "Frame Finger Tuning headset-only ARM64 build"
+            echo "Source repository: $GITHUB_REPOSITORY"
+            echo "Source commit: $GITHUB_SHA"
+            echo "OpenVR build input: ValveSoftware/openvr $OPENVR_VERSION"
+            echo "OpenVR resolved commit: $(git -C openvr-sdk rev-parse HEAD)"
+            echo "OpenVR header SHA-256: $(sha256sum openvr-sdk/headers/openvr.h | cut -d ' ' -f 1)"
+            echo "OpenVR ARM64 client library SHA-256: $(sha256sum openvr-sdk/lib/linuxarm64/libopenvr_api.so | cut -d ' ' -f 1)"
+            echo "Runner image: ${ImageOS:?} ${ImageVersion:?}"
+            echo "Rust: $(rustc --version)"
+            echo "C++: $(g++ --version | head -n 1)"
+            echo "Python: $(python3 --version)"
+            echo "Cairo/EGL/GL: $(pkg-config --modversion cairo egl gl | tr '\n' ' ')"
+            echo ""
+            echo "This archive was built from source on GitHub Actions, not extracted from the Windows EXE."
+            echo "The OpenVR client library was used for linking only; it is not included in the archive."
+            echo "A build does not verify compatibility with the current Frame SteamVR runtime or VRChat."
+          } > dist/BUILD-PROVENANCE.txt
+
+      - name: Preserve downloadable workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frame-finger-headset-arm64
+          path: |
+            dist/FrameFingerTuning-ARM64.tar.gz
+            dist/SHA256SUMS.txt
+            dist/BUILD-PROVENANCE.txt
+          if-no-files-found: error
+
+      - name: Publish new release on this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" --silent
+          gh release create "$RELEASE_TAG" \
+            dist/FrameFingerTuning-ARM64.tar.gz dist/SHA256SUMS.txt dist/BUILD-PROVENANCE.txt \
+            --repo "$GITHUB_REPOSITORY" --title "Frame Finger Tuning headset ARM64 ($RELEASE_TAG)" \
+            --notes-file dist/BUILD-PROVENANCE.txt
